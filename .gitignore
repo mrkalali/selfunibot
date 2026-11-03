@@ -1,0 +1,16 @@
+.env
+.venv/
+venv/
+.vscode/
+.uv-cache/
+__pycache__/
+.pytest_cache/
+.pytest_tmp*/
+.ruff_cache/
+*.pyc
+*.db
+*.db-*
+*.sqlite*
+*.lock
+*.log
+backups/

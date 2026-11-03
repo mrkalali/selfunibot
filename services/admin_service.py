@@ -1,0 +1,130 @@
+from datetime import UTC, datetime, timedelta
+
+import jdatetime
+from sqlalchemy import func, select
+
+from database import enqueue, put_setting
+from models import Payment, PaymentStatus, RoleName, User, ReservationGroup
+from permissions import DomainError, Permission, audit, effective_roles, require
+from services.common import clean, number
+
+
+def save_group(session, config, actor, name, active=True, can_reserve=True, daily_quota=3, allowed_meals=None, group_id=None):
+    require(session, config, actor, Permission.GROUPS)
+    import secrets
+    from models import Meal
+    meals = list(Meal) if allowed_meals is None else allowed_meals
+    if not set(meals) <= set(Meal):
+        raise DomainError('وعده مجاز نیست.')
+    name = clean(name, 80, 2)
+    if session.scalar(select(ReservationGroup.id).where(ReservationGroup.name == name, ReservationGroup.id != (group_id or 0))):
+        raise DomainError('نام گروه تکراری است.')
+    group = session.get(ReservationGroup, group_id) if group_id else ReservationGroup(code='G'+secrets.token_hex(6))
+    if not group:
+        raise DomainError('گروه پیدا نشد.')
+    group.name, group.active, group.can_reserve = name, active, can_reserve
+    group.daily_quota, group.allowed_meals = number(daily_quota, 0, 100), meals
+    session.add(group)
+    session.flush()
+    audit(session, actor, 'group_saved', group.id)
+    return group
+
+EDITABLE_SETTINGS = {
+    "registration_approval": "تأیید ثبت‌نام توسط مدیر",
+    "allow_undisclosed_gender": "اجازه عدم اعلام جنسیت",
+    "gender_reports": "گزارش تفکیک جنسیت",
+    "allow_multiple_reservations": "چند رزرو برای یک وعده",
+    "hold_minutes": "مهلت ارسال رسید به دقیقه",
+    "review_hold_minutes": "مدت نگهداری ظرفیت هنگام بررسی به دقیقه",
+}
+
+
+def configure(session, config, actor, key, value):
+    require(session, config, actor, Permission.SETTINGS)
+    if key not in EDITABLE_SETTINGS:
+        raise DomainError("تنظیم قابل تغییر نیست.")
+    if key.endswith("minutes"):
+        value = number(value, 1, 10080)
+    elif value not in {"true", "false", True, False}:
+        raise DomainError("مقدار تنظیم باید بله یا خیر باشد.")
+    else:
+        value = value is True or value == "true"
+    put_setting(session, key, value)
+    audit(session, actor, "setting_changed", key)
+
+
+def broadcast(session, config, actor, group, message):
+    require(session, config, actor, Permission.BROADCAST)
+    groups = {"all", *[r.value for r in RoleName], "MALE", "FEMALE"}
+    if group not in groups:
+        raise DomainError("گروه مخاطب مجاز نیست.")
+    message = clean(message, 2000)
+    count = 0
+    for user in session.scalars(
+        select(User).where(User.chat_id.is_not(None), User.blocked.is_(False))
+    ):
+        matches = (
+            group == "all"
+            or str(user.category) == group
+            or str(user.gender) == group
+            or group in effective_roles(session, config, user)
+        )
+        if matches:
+            enqueue(
+                session,
+                user.chat_id,
+                "📢 اطلاعیه دانشگاه\n\n" + message,
+                actor_id=actor.id,
+                permission=Permission.BROADCAST,
+            )
+            count += 1
+    audit(session, actor, "broadcast_queued", f"{group}:{count}")
+    return count
+
+
+def financial_report(session, config, actor, day, period):
+    require(session, config, actor, Permission.FINANCE)
+    # Persian calendar periods, converted to UTC using the configured timezone.
+    jalali = jdatetime.date.fromgregorian(date=day)
+    if period == "day":
+        first, end = day, day + timedelta(days=1)
+    elif period == "month":
+        first = jdatetime.date(jalali.year, jalali.month, 1).togregorian()
+        end = jdatetime.date(
+            jalali.year + (jalali.month == 12), jalali.month % 12 + 1, 1
+        ).togregorian()
+    elif period == "year":
+        first = jdatetime.date(jalali.year, 1, 1).togregorian()
+        end = jdatetime.date(jalali.year + 1, 1, 1).togregorian()
+    else:
+        raise DomainError("دوره گزارش نامعتبر است.")
+    begin = datetime.combine(first, datetime.min.time(), config.tz).astimezone(UTC)
+    finish = datetime.combine(end, datetime.min.time(), config.tz).astimezone(UTC)
+    count, total = session.execute(
+        select(
+            func.count(Payment.id), func.coalesce(func.sum(Payment.expected_amount), 0)
+        ).where(
+            Payment.status == PaymentStatus.APPROVED,
+            Payment.reviewed_at >= begin,
+            Payment.reviewed_at < finish,
+        )
+    ).one()
+    refunded = session.scalar(
+        select(func.coalesce(func.sum(Payment.expected_amount), 0)).where(
+            Payment.refunded_at >= begin, Payment.refunded_at < finish
+        )
+    )
+    liability = session.scalar(
+        select(func.coalesce(func.sum(Payment.expected_amount), 0)).where(
+            Payment.needs_refund.is_(True), Payment.refunded_at.is_(None)
+        )
+    )
+    return {
+        "count": count,
+        "received": total,
+        "refunded": refunded,
+        "net": total - refunded,
+        "refund_liability": liability,
+        "start": first,
+        "end": end,
+    }
