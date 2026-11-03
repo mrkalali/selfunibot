@@ -51,7 +51,9 @@ def dispatch(ctx, *, action=None, text=None, image=None):
     if ctx.user.blocked:
         raise DomainError("حساب شما غیرفعال است. با پشتیبانی دانشگاه تماس بگیرید.")
     if text and text.startswith("/"):
-        text = text.split()[0].split("@")[0]
+        command = text.split()[0].split("@")[0]
+        if command in navigation.COMMANDS:
+            text = command
     if navigation.handle(ctx, 'cancel' if text == '/cancel' else action):
         return
     ctx.route = action if action and action.split(':')[0] in navigation.READ_ROUTES else None
@@ -63,6 +65,9 @@ def dispatch(ctx, *, action=None, text=None, image=None):
         return
     if image:
         payments.receive_image(ctx, image)
+        return
+    if text is not None and action is None and states.current(ctx) is None:
+        users.home(ctx)
         return
     if action and not action.startswith(("fv:", "fo:", "fb:", "fp:")):
         # Selecting navigation leaves the previous form; stale form buttons fail.

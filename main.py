@@ -146,7 +146,7 @@ class Application:
                     event["can_edit"],
                 )
                 if not event['callback_id']:
-                    if navigation.is_command(event):
+                    if navigation.cleanup_candidate(event):
                         ctx.command_id = event['message']['message_id']
                     else:
                         navigation.set_tail(s, user.id, False)
@@ -244,8 +244,14 @@ class Application:
                         if row.ticket_id:
                             accessible(s, self.config, actor, row.ticket_id)
                     except DomainError:
-                        row.failed = True
-                        continue
+                        if row.method == 'navigation' and row.payload.get('_command_id') and not row.payload.get('_command_done'):
+                            row.method = 'cleanupCommand'
+                            row.payload = {'chat_id': row.payload['chat_id'],
+                                           'message_id': row.payload['_command_id']}
+                            row.permission, row.ticket_id = None, None
+                        elif row.method != 'cleanupCommand':
+                            row.failed = True
+                            continue
                 row_id, method, payload, actor_id = row.id, row.method, dict(row.payload), row.actor_id
                 if method in {'sendMessage', 'sendPhoto'}:
                     # Even a timed-out send may have reached Bale below the UI.
@@ -258,7 +264,7 @@ class Application:
                 if method == 'navigation':
                     message_id = await navigation.deliver(self.api, self.db, row_id, actor_id, payload)
                 elif method == 'cleanupCommand':
-                    removed = await navigation.delete_once(self.api, self.db, **payload)
+                    removed = await navigation.cleanup_user_message(self.api, self.db, **payload)
                     if not removed:
                         with self.db.transaction() as s:
                             navigation.set_tail(s, actor_id, False)

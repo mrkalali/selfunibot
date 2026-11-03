@@ -22,15 +22,13 @@ READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'min
     'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery'})
 
 
-def is_command(event):
+def cleanup_candidate(event):
     text = event.get('text')
     message = event['message']
-    # Only standalone navigation commands are disposable; never photo captions
-    # or commands with extra text that might contain evidence or user content.
-    return (isinstance(text, str) and len(text.split()) == 1
-            and text.strip().split('@')[0] in COMMANDS
+    # Text is disposable only AFTER processing commits. Preserve media evidence.
+    return (not event.get('callback_id') and isinstance(text, str)
             and type(message.get('message_id')) is int
-            and not any(message.get(k) for k in ('photo', 'document', 'video', 'audio')))
+            and not any(message.get(k) for k in ('photo', 'document', 'video', 'audio', 'voice', 'animation', 'sticker')))
 
 
 def set_tail(session, user_id, value):
@@ -59,11 +57,19 @@ async def delete_once(api, db, chat_id, message_id):
         if unavailable(s, 'deleteMessage', chat_id):
             return False
     try:
-        await api.call('deleteMessage', chat_id=chat_id, message_id=message_id)
-        return True
+        result = await api.call('deleteMessage', chat_id=chat_id, message_id=message_id)
+        if result is True:
+            return True
+        log.warning('navigation_delete_unconfirmed')
+        return False
     except BaleError as error:
         record_limitation(db, 'deleteMessage', chat_id, error)
         return False
+
+
+async def cleanup_user_message(api, db, chat_id, message_id):
+    """Called from committed outbox jobs only, never before input persistence."""
+    return await delete_once(api, db, chat_id, message_id)
 
 
 async def retire(api, db, chat_id, message_id):
@@ -165,7 +171,7 @@ def show(ctx, text, markup=None, *, remember=True, page=0):
         payload={'chat_id': ctx.user.chat_id, 'text': pages[page] +
                  (f'\n\n{page+1} / {len(pages)}' if len(pages)>1 else ''),
                  'reply_markup': shown_markup, 'token': token})
-    # Command cleanup belongs to the same durable outbox item as its menu.
+    # Keep legacy metadata names for queued jobs; they now cover all plain text.
     if ctx.command_id is not None:
         pending.payload = {**pending.payload, '_command_id': ctx.command_id}
     ctx.session.add(pending)
@@ -283,7 +289,7 @@ async def deliver(api, db, row_id, user_id, payload):
     if sending:
         raise BaleError(0, ambiguous=True)
     if command_id is not None and not command_done:
-        removed = await delete_once(api, db, payload['chat_id'], command_id)
+        removed = await cleanup_user_message(api, db, payload['chat_id'], command_id)
         with db.transaction() as s:
             force_bottom = not removed or not at_tail(s, user_id)
             row = s.get(Outbox, row_id)

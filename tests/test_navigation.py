@@ -462,7 +462,7 @@ def test_refresh_after_notification_keeps_notification_and_user_evidence(env):
     evidence = ui.seq
     ui.send('/myid')
     assert old not in api.messages
-    assert notification in api.messages and evidence in api.messages
+    assert notification in api.messages and evidence not in api.messages
     assert list(api.messages)[-1] == ui.view().message_id
     assert api.active() == [ui.view().message_id]
 
@@ -500,10 +500,123 @@ def test_failed_command_delete_not_retried_during_send_rate_limit(env):
     assert ui.view().message_id == 500
 
 
-def test_command_caption_and_extra_content_are_not_deleted(env):
+def test_text_is_cleaned_but_media_caption_is_preserved(env):
     api = TimelineAPI()
     ui = UI(env, api=api)
     ui.send('/start متن اضافی مهم')
     ui.send(photo=[{'file_id': 'evidence', 'width': 1, 'height': 1}], caption='/start')
-    assert 1 in api.messages and 2 in api.messages
+    assert 1 not in api.messages and 2 in api.messages
+    assert [p['message_id'] for m, p in api.calls if m == 'deleteMessage'] == [1]
+
+
+@pytest.mark.parametrize('sender', [101, 102, 103, 104, 105, 106])
+def test_irrelevant_text_all_roles_cleaned_without_duplicate_menus(env, sender):
+    api = TimelineAPI()
+    ui = UI(env, sender=sender, api=api)
+    ui.send('/start')
+    for text in ('متن بی‌ربط', '/unknown', 'پیام نامرتبط دیگر'):
+        ui.send(text)
+        assert 'خوش آمدید' in ui.text()
+        assert ui.state() is None
+    assert len(api.messages) == 1
+    assert sum(m == 'sendMessage' for m, _ in api.calls) == 1
+    with env.db.transaction() as s:
+        assert not any('متن بی‌ربط' in str(o.payload) for o in s.scalars(select(Outbox)))
+
+
+@pytest.mark.parametrize('flow,inputs,expected', [
+    ('menu_new', ['۱۴۰۵/۰۸/۱۴'], {'day': '2026-11-05'}),
+    ('food', ['غذای نمونه', '۱۲۳۰۰۰'], {'name': 'غذای نمونه', 'price_1': 123000}),
+    ('card', ['۶۰۳۷۹۹۱۲۳۴۵۶۷۸۹۳'], {'number': '6037991234567893'}),
+    ('register', ['محمد'], {'first_name': 'محمد'}),
+])
+def test_valid_inputs_are_committed_before_delete(env, flow, inputs, expected):
+    from states import start
+    class API(TimelineAPI):
+        async def call(self, method, **payload):
+            if method == 'deleteMessage' and payload['message_id'] == len(inputs):
+                with env.db.transaction() as s:
+                    state = s.get(Conversation, env.ids['super'])
+                    assert state.data['step'] == len(inputs)
+                    assert all(state.data['values'][k] == v for k, v in expected.items())
+                    assert s.get(__import__('models').Setting, 'poll_offset').value == len(inputs)+1
+            return await super().call(method, **payload)
+    api = API()
+    ui = UI(env, sender=101, api=api)
+    with env.db.transaction() as s:
+        start(Context(s, env.cfg, actor(s, env, 'super')), flow)
+    asyncio.run(ui.app.deliver())
+    for text in inputs:
+        ui.send(text)
+    assert len(api.messages) == 1
+
+
+def test_invalid_date_cleanup_keeps_step_and_buttons(env):
+    from states import start
+    api = TimelineAPI()
+    ui = UI(env, sender=106, api=api)
+    with env.db.transaction() as s:
+        start(Context(s, env.cfg, actor(s, env, 'cafe')), 'menu_new')
+    asyncio.run(ui.app.deliver())
+    ui.send('hello')
+    assert ui.state().data['step'] == 0
+    assert 'hello' not in str(ui.state().data)
+    assert {'back', 'home', 'cancel'} <= set(ui.view().view['actions'].values())
+    assert 'تاریخ' in ui.text() and 1 not in api.messages
+
+
+def test_ticket_draft_committed_before_cleanup_and_history_saved(env):
+    from states import start
+    from models import TicketMessage
+    class API(TimelineAPI):
+        async def call(self, method, **payload):
+            if method == 'deleteMessage' and payload['message_id'] == 1:
+                with env.db.transaction() as s:
+                    assert s.get(Conversation, env.ids['student']).data['values']['body'] == '/متن کامل تیکت'
+            return await super().call(method, **payload)
+    ui = UI(env, api=API())
+    with env.db.transaction() as s:
+        ctx = Context(s, env.cfg, actor(s, env))
+        start(ctx, 'ticket_new', {'department': 'FINANCIAL_MANAGER', 'subject': 'موضوع تست', 'priority': 'NORMAL'})
+        state = s.get(Conversation, ctx.user.id)
+        state.data = {**state.data, 'step': 3}
+        from states import prompt
+        prompt(ctx, state)
+    asyncio.run(ui.app.deliver())
+    ui.send('/متن کامل تیکت')
+    ui.confirm()
+    with env.db.transaction() as s:
+        assert s.scalar(select(TicketMessage.body)) == '/متن کامل تیکت'
+    assert 1 not in ui.api.messages
+
+
+def test_processing_failure_does_not_delete_input(env, monkeypatch):
+    import main
+    api = TimelineAPI()
+    ui = UI(env, api=api)
+    def fail(*args, **kwargs):
+        raise RuntimeError('unexpected processing error')
+    monkeypatch.setattr(main, 'dispatch', fail)
+    with pytest.raises(RuntimeError):
+        ui.send('داده هنوز ذخیره نشده')
+    assert 1 in api.messages
     assert not any(m == 'deleteMessage' for m, _ in api.calls)
+    with env.db.transaction() as s:
+        assert s.scalar(select(func.count()).select_from(Outbox)) == 0
+
+
+def test_plain_text_delete_failure_continues_and_does_not_retry(env):
+    api = TimelineAPI(delete_error=BaleError(405))
+    ui = UI(env, api=api)
+    ui.send('متن بی‌ربط')
+    ui.send('متن بعدی')
+    assert 'خوش آمدید' in ui.text()
+    assert api.active() == [ui.view().message_id]
+    assert sum(m == 'deleteMessage' for m, _ in api.calls) == 1
+
+
+def test_delete_requires_explicit_api_confirmation(env):
+    class API(FakeAPI):
+        async def call(self, method, **payload):
+            return False
+    assert asyncio.run(navigation.cleanup_user_message(API(), env.db, 103, 1)) is False
