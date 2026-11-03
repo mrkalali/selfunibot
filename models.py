@@ -305,6 +305,23 @@ class Conversation(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class Navigation(Base):
+    """One durable UI per user; independent notifications never replace it."""
+
+    __tablename__ = "navigation"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    message_id: Mapped[int | None] = mapped_column()
+    view: Mapped[dict] = mapped_column(JSON, default=dict)
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class ProcessedCallback(Base):
+    __tablename__ = "processed_callbacks"
+    callback_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Outbox(Base):
     """Committed notifications survive restarts and network outages."""
 

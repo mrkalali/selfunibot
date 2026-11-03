@@ -195,10 +195,10 @@ def handle(ctx, action, text):
             .offset(offset)
             .limit(11)
         ).all()
-        buttons = [(fmt(day, ctx.config.tz), f"day:{day}") for day in rows[:10]]
+        buttons = [(date_label(day), f"day:{day}") for day in rows[:10]]
         ctx.respond(
-            "تاریخ غذا را انتخاب کنید." if rows else "منوی قابل رزروی وجود ندارد.",
-            keyboard(buttons + page_buttons(rows, "menu:dates", offset)),
+            "🍽 رزرو غذا\n\n📅 لطفاً تاریخ موردنظر را انتخاب کنید." if rows else "منوی قابل رزروی وجود ندارد.",
+            keyboard(buttons + page_buttons(rows, "menu:dates", offset) + [('❌ انصراف', 'cancel')]),
         )
     elif parts[0] == "day":
         require_registered(ctx.user)

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import navigation
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -14,8 +15,7 @@ from bale_api import BaleClient, BaleError
 from config import Config
 from database import Database, put_setting
 from handlers import Context, dispatch
-from keyboards import keyboard
-from models import Conversation, Outbox, Setting, User, utcnow
+from models import Conversation, Navigation, ProcessedCallback, Outbox, Setting, User, utcnow
 from permissions import DomainError, allowed
 from services.payment_service import eligible_payment
 from services.reservation_service import expire_holds
@@ -59,6 +59,12 @@ def event_from(update):
     ):
         return None
     action = callback.get("data") if callback else None
+    if callback and (not isinstance(callback.get('id'), str)
+                     or not 1 <= len(callback['id']) <= 256
+                     or type(message.get('message_id')) is not int
+                     or not isinstance(message.get('from'), dict)
+                     or message['from'].get('is_bot') is not True):
+        return None
     if action is not None and (
         not isinstance(action, str) or len(action.encode()) > 64
     ):
@@ -77,8 +83,13 @@ def event_from(update):
 class Application:
     def __init__(self, config, db, api):
         self.config, self.db, self.api = config, db, api
+        self._lock = asyncio.Lock()
 
     async def process_update(self, update):
+        async with self._lock:
+            await self._process_update(update)
+
+    async def _process_update(self, update):
         update_id = update.get("update_id")
         if type(update_id) is not int or update_id < 0:
             raise BaleError()
@@ -88,13 +99,7 @@ class Application:
         event = event_from(update)
         image = None
         input_error = None
-        if event and event["callback_id"]:
-            try:
-                await self.api.call(
-                    "answerCallbackQuery", callback_query_id=event["callback_id"]
-                )
-            except BaleError:
-                pass  # Every result/error is also sent in chat.
+        callback_feedback = None
         if event and not event["callback_id"] and event["message"].get("photo"):
             try:
                 with self.db.transaction() as s:
@@ -140,35 +145,61 @@ class Application:
                     event["message"].get("message_id"),
                     event["can_edit"],
                 )
+                callback_id = event['callback_id']
+                if callback_id and s.get(ProcessedCallback, callback_id):
+                    put_setting(s, 'poll_offset', update_id + 1)
+                    return
+                if callback_id:
+                    s.add(ProcessedCallback(callback_id=callback_id))
                 try:
                     with s.begin_nested():
                         if input_error:
                             raise DomainError(input_error)
+                        action = navigation.resolve(ctx, event['action']) if callback_id else None
                         dispatch(
-                            ctx, action=event["action"], text=event["text"], image=image
+                            ctx, action=action, text=event["text"], image=image
                         )
                 except (DomainError, IntegrityError, ValueError, IndexError) as error:
                     # A savepoint rolls back ALL business mutations and messages;
                     # an error reply and the update offset are committed together.
-                    ctx.guard, ctx.ticket_guard, ctx.can_edit = None, None, False
+                    ctx.guard, ctx.ticket_guard = None, None
                     text = (
                         str(error)
                         if isinstance(error, DomainError)
                         else "اطلاعات نامعتبر یا تکراری است. لطفاً ورودی را بررسی کنید."
                     )
-                    ctx.respond(text, keyboard([("انصراف", "cancel")]))
+                    callback_feedback = text
+                    # A stale click must not invalidate the new menu's buttons.
+                    if text != navigation.STALE or not callback_id or callback_id.startswith('1'):
+                        navigation.error(ctx, text)
+                    elif not navigation.get(ctx).view or navigation.get(ctx).updated_at + navigation.TTL <= utcnow():
+                        navigation.reset(ctx)
+                        navigation.error(ctx, text)
             put_setting(s, "poll_offset", update_id + 1)
+        if event and event['callback_id']:
+            try:
+                await self.api.call('answerCallbackQuery', callback_query_id=event['callback_id'],
+                                    **({'text': callback_feedback[:200]} if callback_feedback else {}))
+            except BaleError:
+                pass
 
     def maintain(self):
         with self.db.transaction() as s:
             expire_holds(s)
             s.execute(delete(Conversation).where(Conversation.expires_at <= utcnow()))
+            s.execute(delete(ProcessedCallback).where(ProcessedCallback.created_at < utcnow()-timedelta(days=7)))
+            for nav in s.scalars(select(Navigation).where(Navigation.updated_at < utcnow()-navigation.TTL)):
+                nav.view, nav.history = {}, []
             # Remove successfully delivered private payloads after seven days.
             s.execute(
                 delete(Outbox).where(Outbox.sent_at < utcnow() - timedelta(days=7))
             )
 
     async def deliver(self, limit=20):
+        async with self._lock:
+            await self._deliver(limit)
+
+    async def _deliver(self, limit):
         for _ in range(limit):
             with self.db.transaction() as s:
                 row = s.scalar(
@@ -183,9 +214,16 @@ class Application:
                 )
                 if row is None:
                     return
+                if row.method == 'navigation':
+                    nav = s.get(Navigation, row.actor_id)
+                    if not nav or row.payload['token'] != nav.view.get('token'):
+                        row.failed = True  # Superseded UI, never deliver an old page.
+                        continue
                 if row.actor_id:
                     actor = s.get(User, row.actor_id)
                     try:
+                        if not actor or actor.blocked:
+                            raise DomainError('حساب غیرفعال است.')
                         if row.permission and not allowed(
                             s, self.config, actor, row.permission
                         ):
@@ -195,19 +233,14 @@ class Application:
                     except DomainError:
                         row.failed = True
                         continue
-                row_id, method, payload = row.id, row.method, dict(row.payload)
+                row_id, method, payload, actor_id = row.id, row.method, dict(row.payload), row.actor_id
             error = None
+            message_id = None
             try:
-                try:
+                if method == 'navigation':
+                    message_id = await navigation.deliver(self.api, self.db, row_id, actor_id, payload)
+                else:
                     await self.api.call(method, **payload)
-                except BaleError as exc:
-                    if method == "editMessageText" and exc.unchanged:
-                        pass
-                    elif method == "editMessageText" and exc.code in {400, 404}:
-                        payload.pop("message_id", None)
-                        await self.api.call("sendMessage", **payload)
-                    else:
-                        raise
             except BaleError as exc:
                 error = exc
             with self.db.transaction() as s:
@@ -215,9 +248,11 @@ class Application:
                 row.attempts += 1
                 if error is None:
                     row.sent_at = utcnow()
+                    if method == 'navigation':
+                        s.get(Navigation, actor_id).message_id = message_id
                 else:
                     row.failed = (
-                        error.code in {400, 401, 403, 404} or row.attempts >= 12
+                        error.ambiguous or error.code in {400, 401, 403, 404} or row.attempts >= 12
                     )
                     row.available_at = utcnow() + timedelta(
                         seconds=max(error.retry_after, min(3600, 2**row.attempts))

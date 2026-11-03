@@ -18,6 +18,25 @@ def backup(database_path):
 
 
 def upgrade(engine):
+    tables = inspect(engine).get_table_names()
+    if 'settings' in tables:
+        with engine.connect() as conn:
+            version = conn.exec_driver_sql("SELECT value FROM settings WHERE key='schema_version'").scalar()
+        if version is not None and int(version) == 3:
+            return False
+        if version is not None and int(version) == 2 and engine.url.database != ':memory:':
+            backup(engine.url.database)
+    migrated = upgrade_v2(engine)
+    # V3 is additive: no business tables or pending transactions are changed.
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','3')")
+        # Legacy UI edits have no page token and must not replace a newer menu.
+        conn.exec_driver_sql("UPDATE outbox SET failed=1 WHERE method='editMessageText' AND sent_at IS NULL")
+    return migrated
+
+
+def upgrade_v2(engine):
     if "settings" not in inspect(engine).get_table_names():
         Base.metadata.create_all(engine)
         return False

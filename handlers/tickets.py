@@ -141,16 +141,14 @@ def handle(ctx, action, text):
             .offset(offset)
             .limit(4)
         ).all()
-        ctx.respond(
-            f"تیکت {ticket.id} — {ticket.subject}\nبخش: {label(ticket.department)}\nوضعیت: {label(ticket.status)} | اولویت: {label(ticket.priority)}"
-        )
+        lines = [f"تیکت {ticket.id} — {ticket.subject}\nبخش: {label(ticket.department)}\nوضعیت: {label(ticket.status)} | اولویت: {label(ticket.priority)}"]
         for m in messages[:3]:
             author = (
                 "شما"
                 if m.sender_id == ctx.user.id
                 else ("کاربر" if m.sender_id == ticket.user_id else "مسئول بخش")
             )
-            ctx.respond(f"{author} | {fmt(m.created_at, ctx.config.tz)}\n{m.body}")
+            lines.append(f"{author} | {fmt(m.created_at, ctx.config.tz)}\n{m.body}")
         buttons = []
         if offset:
             buttons.append(("پیام‌های قبل", f"ticket:{ticket.id}:{max(0, offset - 3)}"))
@@ -167,7 +165,7 @@ def handle(ctx, action, text):
                 ctx.session, ctx.config, ctx.user
             ):
                 buttons.append(("در حال پیگیری", f"ts:{ticket.id}:IN_PROGRESS"))
-        ctx.respond("عملیات تیکت", keyboard(buttons, "tickets:own:0"))
+        ctx.respond('\n\n'.join(lines), keyboard(buttons, "tickets:own:0"))
     elif parts[0] in {"ticketnew", "contact"}:
         start(ctx, "ticket_new" if parts[0] == "ticketnew" else "ticket_contact")
     elif parts[0] in {"tr", "ts"}:

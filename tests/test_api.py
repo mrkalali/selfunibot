@@ -37,11 +37,13 @@ def test_documented_api_contract_and_old_client():
         await api.call("answerCallbackQuery", callback_query_id="1-old")
         await api.call("answerCallbackQuery", callback_query_id="2-new")
         await api.call("editMessageText", chat_id=45, message_id=3, text="متن جدید")
+        await api.call('editMessageReplyMarkup', chat_id=45, message_id=3,
+                       reply_markup={'inline_keyboard': []})
         await api.call("deleteMessage", chat_id=45, message_id=3)
         await api.close()
 
     asyncio.run(exercise())
-    assert len(requests) == 5
+    assert len(requests) == 6
     assert requests[0] == (
         "/bot123:test_token/getUpdates",
         {"offset": 12, "limit": 50, "timeout": 20},

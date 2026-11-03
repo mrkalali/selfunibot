@@ -80,6 +80,7 @@ def role_submit(ctx,data):
 
 
 def role_view(ctx,key):
+    ctx.route = f'roleview:{key}'
     require(ctx.session,ctx.config,ctx.user,Permission.ROLES)
     ctx.guard=Permission.ROLES
     role=ctx.session.get(Role,key)
@@ -179,6 +180,7 @@ def extended(ctx,parts):
 
 
 def dashboard(ctx):
+    ctx.route = 'admin'
     require(ctx.session, ctx.config, ctx.user, Permission.ADMIN)
     ctx.guard = Permission.ADMIN
     options = [
@@ -231,7 +233,7 @@ def kitchen(ctx, day):
     gender_allowed = allowed(
         ctx.session, ctx.config, ctx.user, Permission.GENDER
     ) and get_setting(ctx.session, ctx.config, "gender_reports")
-    ctx.respond(
+    heading = (
         f"آمار {fmt(day, ctx.config.tz)}\nکل رزروهای تأییدشده: {total}\nدریافت ثبت‌شده: {collected}\nدریافت ثبت‌نشده: {total - collected}\nاعلام کاربر به معنی اثبات مستقل تحویل نیست."
     )
     lines = []
@@ -246,7 +248,7 @@ def kitchen(ctx, day):
         lines.append(
             "، ".join(f"{label(k)}: {v}" for k, v in values["category"].items())
         )
-    ctx.respond("\n".join(lines) or "وعده‌ای ثبت نشده است.", keyboard(back="admin"))
+    ctx.respond(heading + '\n\n' + ("\n".join(lines) or "وعده‌ای ثبت نشده است."), keyboard(back="admin"))
 
 
 def complete_finance(ctx, data):
@@ -450,11 +452,10 @@ def handle(ctx, action, text):
             f"همراه: {user.phone or 'ثبت نشده'}\nنقش‌ها: {roles or 'ندارد'}\nحساب: {'غیرفعال' if user.blocked else 'فعال'}",
             keyboard(
                 [
-                    ("تأیید ثبت‌نام", f"ua:{user.id}:approve"),
-                    (
+                    *([("تأیید ثبت‌نام", f"ua:{user.id}:approve"), (
                         "فعال‌سازی" if user.blocked else "غیرفعال‌سازی",
                         f"ua:{user.id}:{'unblock' if user.blocked else 'block'}",
-                    ),
+                    )] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
                     *([("تخصیص / لغو نقش", f"role:{user.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.ROLES) else []),
                     *([("✏️ ویرایش مشخصات", f"edituser:{user.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS_EDIT) else []),
                 ],
@@ -520,7 +521,7 @@ def handle(ctx, action, text):
             keyboard(
                 [
                     ("لغو رزرو", f"ac:{row.id}"),
-                    ("تأیید تحویل توسط مسئول", f"av:{row.id}"),
+                    *([("تأیید تحویل توسط مسئول", f"av:{row.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.VERIFY_COLLECTION) else []),
                 ],
                 "reservations:0",
             ),

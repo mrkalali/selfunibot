@@ -15,11 +15,12 @@ from permissions import DomainError
 
 
 class BaleError(Exception):
-    def __init__(self, code=0, *, retry_after=0, unchanged=False):
+    def __init__(self, code=0, *, retry_after=0, unchanged=False, ambiguous=False):
         super().__init__(f"Bale API failure ({code})")
         self.code = code
         self.retry_after = retry_after
         self.unchanged = unchanged
+        self.ambiguous = ambiguous
 
 
 def plain_text(value):
@@ -41,6 +42,7 @@ class BaleClient:
             "getFile",
             "answerCallbackQuery",
             "editMessageText",
+            "editMessageReplyMarkup",
             "deleteMessage",
         }
     )

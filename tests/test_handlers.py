@@ -9,6 +9,7 @@ from handlers import Context
 from main import Application, cursor, event_from
 from models import (
     Conversation,
+    Navigation,
     MealMenu,
     Outbox,
     Payment,
@@ -32,7 +33,7 @@ class FakeAPI:
         self.calls.append((method, payload))
         if self.fail:
             raise self.fail
-        return True
+        return {'message_id': 500} if method in {'sendMessage', 'editMessageText'} else True
 
     async def receipt(self, file_id, limit):
         return "a" * 64
@@ -74,6 +75,18 @@ class Chat:
         self.app = Application(env.cfg, env.db, self.api)
 
     def send(self, sender, text=None, action=None, **fields):
+        # Handler contract tests inject a server-issued route. Real navigation
+        # tests in test_navigation.py use only buttons emitted by the application.
+        if action and not action.startswith('n:'):
+            from services.user_service import identify
+            import navigation
+            with self.env.db.transaction() as s:
+                user = identify(s, sender, sender)
+                nav = navigation.get(Context(s, self.env.cfg, user))
+                code = f'n:test:{self.update_id+1}'
+                nav.view = {**nav.view, 'actions': {code: action}}
+                nav.message_id = 500
+            action = code
         self.update_id += 1
         update = (
             callback(self.update_id, sender, action)
@@ -266,6 +279,7 @@ def test_outbox_retry_edit_fallback_and_permission_recheck(env):
     api = FakeAPI()
     app = Application(env.cfg, env.db, api)
     with env.db.transaction() as s:
+        s.add(Navigation(user_id=env.ids['student'], message_id=9, view={}, history=[]))
         Context(s, env.cfg, actor(s, env), 9, True).respond("سلام")
     api.fail = BaleError(429, retry_after=1)
     asyncio.run(app.deliver())
@@ -324,13 +338,14 @@ def test_edit_falls_back_to_send_message(env):
             self.calls.append((method, payload))
             if method == "editMessageText":
                 raise BaleError(400)
-            return True
+            return {'message_id': 501} if method == 'sendMessage' else True
 
     api = CannotEdit()
     with env.db.transaction() as s:
+        s.add(Navigation(user_id=env.ids['student'], message_id=9, view={}, history=[]))
         Context(s, env.cfg, actor(s, env), 9, True).respond("پیام جدید")
     asyncio.run(Application(env.cfg, env.db, api).deliver())
-    assert [m for m, _ in api.calls] == ["editMessageText", "sendMessage"]
+    assert [m for m, _ in api.calls] == ["editMessageText", "deleteMessage", "sendMessage"]
     assert "message_id" not in api.calls[-1][1]
 
 

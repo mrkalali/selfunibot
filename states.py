@@ -73,9 +73,14 @@ def start(ctx, name, initial=None):
 
 
 def prompt(ctx, row):
+    if row.flow not in FORMS:
+        raise DomainError('این فرم منقضی شده است؛ دوباره از خانه شروع کنید.')
     form, data = FORMS[row.flow], row.data
     fields = fields_for(form, ctx)
+    if data.get('version') != 2 or data.get('fields') != [f.key for f in fields]:
+        raise DomainError('فرم تغییر کرده است؛ دوباره از خانه شروع کنید.')
     if form.permission:
+        require(ctx.session, ctx.config, ctx.user, form.permission)
         ctx.guard = form.permission
     if "ticket_id" in data["values"]:
         from services.ticket_service import accessible
@@ -121,9 +126,7 @@ def prompt(ctx, row):
             lines.append(form.preview(ctx, data['values']))
         text = "\n".join(lines)
         buttons.append(("تأیید", f"fo:{nonce}"))
-    if step:
-        buttons.append(("مرحله قبل", f"fb:{nonce}"))
-    buttons.append(("انصراف", "cancel"))
+    buttons.append(("❌ انصراف", "cancel"))
     ctx.respond(text, keyboard(buttons))
 
 

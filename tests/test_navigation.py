@@ -1,0 +1,379 @@
+"""End-to-end offline UI tests: only real rendered buttons are clicked."""
+import asyncio
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select, func
+
+import navigation
+from bale_api import BaleError
+from conftest import actor
+from handlers import Context
+from main import Application
+from models import Conversation, Navigation, Outbox, Payment, Reservation, RoleName, User, utcnow
+from permissions import assign_role
+from test_handlers import message, callback, FakeAPI
+
+
+class UI:
+    def __init__(self, env, sender=103, api=None):
+        self.env, self.sender = env, sender
+        self.api = api or FakeAPI()
+        self.app = Application(env.cfg, env.db, self.api)
+        self.seq = 0
+
+    def send(self, text=None, action=None, deliver=True, **fields):
+        self.seq += 1
+        if action:
+            view = self.view()
+            code = next(k for k, v in view.view['actions'].items() if v == action)
+            update = callback(self.seq, self.sender, code)
+            update['callback_query']['message']['message_id'] = view.message_id
+        else:
+            update = message(self.seq, self.sender, text, **fields)
+        self.process(update, deliver)
+        return update
+
+    def process(self, update, deliver=True):
+        asyncio.run(self.app.process_update(update))
+        if deliver:
+            asyncio.run(self.app.deliver(100))
+
+    def view(self):
+        with self.env.db.transaction() as s:
+            user = s.scalar(select(User).where(User.bale_id == self.sender))
+            return s.get(Navigation, user.id)
+
+    def text(self):
+        return self.view().view['text']
+
+    def state(self):
+        with self.env.db.transaction() as s:
+            return s.get(Conversation, self.view_id(s))
+
+    def view_id(self, s):
+        return s.scalar(select(User.id).where(User.bale_id == self.sender))
+
+    def confirm(self):
+        self.send(action=next(v for v in self.view().view['actions'].values() if v.startswith('fo:')))
+
+    def day(self):
+        return next(v for v in self.view().view['actions'].values() if v.startswith('day:'))
+
+
+def test_reservation_home_cancel_and_each_back_step(env):
+    ui = UI(env)
+    ui.send('/start')
+    for exit_action in ('home', 'cancel'):
+        ui.send(action='menu:dates:0')
+        ui.send(action=exit_action)
+        assert 'خوش آمدید' in ui.text()
+    ui.send(action='menu:dates:0')
+    ui.send(action=ui.day())
+    ui.send(action='back')
+    assert 'تاریخ موردنظر' in ui.text()
+    ui.send(action=ui.day())
+    ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('meal:')))
+    ui.send(action=f'item:{env.menu_id}')
+    assert ui.state().flow == 'reserve'
+    ui.send(action='back')
+    assert 'غذا را انتخاب' in ui.text() and ui.state() is None
+    ui.send(action='back')
+    assert 'انتخاب وعده' in ui.text()
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+
+
+@pytest.mark.parametrize('sender,path,exit_action,expected', [
+    (103, ['profile'], 'home', 'خوش آمدید'),
+    (106, ['admin', 'foods:0', 'foodnew'], 'cancel', 'غذاها و تعرفه'),
+    (106, ['admin', 'weekedit:0'], 'back', 'مدیریت سلف'),
+    (101, ['admin', 'users:0'], 'home', 'خوش آمدید'),
+    (101, ['admin', 'roles:0'], 'back', 'مدیریت سلف'),
+    (102, ['admin', 'financial', 'cards:0', 'card'], 'cancel', 'کارت‌های مقصد'),
+    (103, ['tickets:own:0', 'ticketnew'], 'cancel', 'تیکت‌های شما'),
+    (105, ['admin', 'reports', 'kitchen'], 'home', 'خوش آمدید'),
+])
+def test_role_navigation(env, sender, path, exit_action, expected):
+    ui = UI(env, sender)
+    ui.send('/start')
+    for route in path:
+        ui.send(action=route)
+    ui.send(action=exit_action)
+    assert expected in ui.text()
+    assert ui.state() is None
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+
+
+def reserve(ui):
+    ui.send('/start')
+    ui.send(action='menu:dates:0')
+    ui.send(action=ui.day())
+    ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('meal:')))
+    ui.send(action=f'item:{ui.env.menu_id}')
+    return ui
+
+
+def test_payment_receipt_cancel_preserves_business_records(env):
+    ui = reserve(UI(env))
+    ui.confirm()
+    with env.db.transaction() as s:
+        payment = s.scalar(select(Payment))
+        pid = payment.id
+    ui.send(action=f'pay:{pid}')
+    ui.send(action=f'upload:{pid}')
+    ui.send(action='cancel')
+    assert 'کارت مقصد' in ui.text() and ui.state() is None
+    with env.db.transaction() as s:
+        assert s.get(Payment, pid).status == 'PENDING'
+        assert s.scalar(select(func.count()).select_from(Reservation)) == 1
+
+
+def test_invalid_input_back_and_restart(env):
+    ui = UI(env, 106)
+    ui.send('/start')
+    for action in ('admin', 'foods:0', 'foodnew'):
+        ui.send(action=action)
+    ui.send('غذای جدید')
+    ui.send('قیمت نامعتبر')
+    assert ui.state().data['step'] == 1
+    assert 'قیمت' in ui.text()
+    ui.app = Application(env.cfg, env.db, ui.api)
+    ui.send(action='back')
+    assert ui.state().data['step'] == 0
+    ui.send(action='home')
+    assert ui.state() is None
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+
+
+def test_stale_same_message_wrong_message_and_foreign_user(env):
+    ui = UI(env)
+    ui.send('/start')
+    old = ui.send(action='profile')
+    ui.send(action='home')
+    token = ui.view().view['token']
+    old['update_id'] = 4
+    old['callback_query']['id'] = '2-stale'
+    ui.process(old)
+    assert navigation.STALE in ui.api.calls[-1][1]['text']
+    assert ui.view().view['token'] == token
+    code = next(iter(ui.view().view['actions']))
+    forged = callback(5, 103, code)
+    forged['callback_query']['message']['message_id'] = 999
+    ui.process(forged)
+    assert ui.view().view['token'] == token
+    foreign = callback(6, 104, code)
+    ui.process(foreign)
+    assert ui.view().view['token'] == token
+
+
+def test_double_confirmation_concurrent_and_replayed_callback(env):
+    ui = reserve(UI(env))
+    code = next(k for k, v in ui.view().view['actions'].items() if v.startswith('fo:'))
+    first = callback(6, 103, code)
+    second = callback(7, 103, code)
+    async def clicks():
+        await asyncio.gather(ui.app.process_update(first), ui.app.process_update(second))
+        await ui.app.deliver(100)
+    asyncio.run(clicks())
+    first['update_id'] = 8  # Same callback ID in a different update.
+    ui.process(first)
+    with env.db.transaction() as s:
+        assert s.scalar(select(func.count()).select_from(Reservation)) == 1
+        assert s.scalar(select(func.count()).select_from(Payment)) == 1
+
+
+@pytest.mark.parametrize('delete_fails,markup_fails', [(False, False), (True, False), (True, True)])
+def test_fallback_order(env, delete_fails, markup_fails):
+    class API(FakeAPI):
+        async def call(self, method, **payload):
+            self.calls.append((method, payload))
+            if method == 'editMessageText' or method == 'deleteMessage' and delete_fails or method == 'editMessageReplyMarkup' and markup_fails:
+                raise BaleError(400)
+            return {'message_id': len(self.calls)} if method == 'sendMessage' else True
+    ui = UI(env, api=API())
+    ui.send('/start')
+    old_id = ui.view().message_id
+    ui.send(action='profile')
+    methods = [m for m, _ in ui.api.calls if m != 'answerCallbackQuery']
+    assert methods == ['sendMessage', 'editMessageText', 'deleteMessage'] + (['editMessageReplyMarkup'] if delete_fails else []) + ['sendMessage']
+    assert ui.view().message_id != old_id
+    for method, payload in ui.api.calls:
+        if method == 'editMessageReplyMarkup':
+            assert payload['reply_markup'] == {'inline_keyboard': []}
+
+
+@pytest.mark.parametrize('failure', [BaleError(0), BaleError(429, retry_after=2), BaleError(503)])
+def test_edit_transient_errors_retry_without_sending(env, failure):
+    ui = UI(env)
+    ui.send('/start')
+    ui.api.fail = failure
+    ui.send(action='profile')
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+    with env.db.transaction() as s:
+        row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
+        assert not row.failed and row.sent_at is None
+        row.available_at = utcnow()-timedelta(seconds=1)
+    ui.api.fail = None
+    asyncio.run(ui.app.deliver())
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+
+
+def test_unchanged_and_ambiguous_send(env):
+    ui = UI(env)
+    ui.send('/start')
+    ui.api.fail = BaleError(400, unchanged=True)
+    ui.send(action='profile')
+    with env.db.transaction() as s:
+        assert s.scalar(select(Outbox).order_by(Outbox.id.desc())).sent_at
+        s.get(Navigation, env.ids['student']).message_id = None
+    ui.api.fail = BaleError(0)
+    ui.send('/start')
+    with env.db.transaction() as s:
+        assert s.scalar(select(Outbox).order_by(Outbox.id.desc())).failed
+    count = len(ui.api.calls)
+    asyncio.run(ui.app.deliver())
+    assert len(ui.api.calls) == count
+
+
+def test_long_text_pagination_and_notification_separation(env):
+    ui = UI(env)
+    ui.send('/start')
+    with env.db.transaction() as s:
+        from database import enqueue
+        Context(s, env.cfg, actor(s, env)).respond('شرح گزارش ' * 1000)
+        enqueue(s, 103, 'اعلان مستقل')
+    asyncio.run(ui.app.deliver())
+    ui.send(action='np:1')
+    assert ui.view().message_id == 500
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 2
+    assert all(len(p.get('text', '')) <= 4096 for _, p in ui.api.calls)
+
+
+def test_role_revocation_blocks_pending_view_and_back(env):
+    ui = UI(env, 106)
+    ui.send('/start')
+    ui.send(action='admin')
+    ui.send(action='foods:0', deliver=False)
+    with env.db.transaction() as s:
+        assign_role(s, env.cfg, actor(s, env, 'super'), actor(s, env, 'cafe'), RoleName.CAFETERIA_MANAGER, False)
+    count = len(ui.api.calls)
+    asyncio.run(ui.app.deliver())
+    assert len(ui.api.calls) == count
+    ui.send(action='back')
+    assert 'خوش آمدید' in ui.text()
+    assert 'admin' not in ui.view().view['actions'].values()
+
+
+def test_role_permission_toggle_cannot_replay_or_reexecute_on_back(env):
+    from models import Role
+    ui = UI(env, 101)
+    ui.send('/start')
+    for action in ('admin', 'roles:0', 'roleview:CHEF'):
+        ui.send(action=action)
+    action = next(v for v in ui.view().view['actions'].values() if v.startswith('rperm:'))
+    update = ui.send(action=action)
+    with env.db.transaction() as s:
+        changed = s.get(Role, 'CHEF').permissions
+    update['update_id'] = 6
+    update['callback_query']['id'] = '2-replay'
+    ui.process(update)
+    ui.seq = 6
+    ui.send(action='back')
+    assert 'نقش‌ها و مجوزها' in ui.text()
+    with env.db.transaction() as s:
+        assert s.get(Role, 'CHEF').permissions == changed
+
+
+def test_receipt_reference_saved_and_user_photo_not_deleted(env):
+    ui = reserve(UI(env))
+    ui.confirm()
+    with env.db.transaction() as s:
+        pid = s.scalar(select(Payment.id))
+    ui.send(action=f'pay:{pid}')
+    ui.send(action=f'upload:{pid}')
+    ui.send(photo=[{'file_id': 'receipt-ref', 'width': 20, 'height': 20}])
+    assert ui.state() is None
+    with env.db.transaction() as s:
+        assert s.get(Payment, pid).receipt_file_id == 'receipt-ref'
+    assert not any(m == 'deleteMessage' for m, _ in ui.api.calls)
+    ui.send(action='back')
+    assert not ui.state()  # Never restore an already-submitted receipt form.
+
+
+def test_expired_navigation_recovers_and_old_client_gets_visible_feedback(env):
+    ui = UI(env)
+    ui.send('/start')
+    expired = callback(2, 103, next(iter(ui.view().view['actions'])))
+    with env.db.transaction() as s:
+        s.get(Navigation, env.ids['student']).updated_at = utcnow()-timedelta(hours=1)
+    ui.process(expired)
+    assert 'خوش آمدید' in ui.text()
+    expired['update_id'] = 3
+    expired['callback_query']['id'] = '1-old-client'
+    ui.process(expired)
+    assert navigation.STALE in ui.text()
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+
+
+def test_cancel_keeps_confirmed_reservation_and_profile(env):
+    from services import reservation_service as service
+    from models import ReservationStatus
+    ui = reserve(UI(env))
+    ui.confirm()
+    with env.db.transaction() as s:
+        reservation = s.scalar(select(Reservation))
+        reservation.status = ReservationStatus.CONFIRMED
+        rid = reservation.id
+    ui.send(action=f'rcancel:{rid}')
+    ui.send(action='cancel')
+    with env.db.transaction() as s:
+        assert service.owned(s, actor(s, env), rid).status == ReservationStatus.CONFIRMED
+        assert actor(s, env).registered
+
+
+def test_superseded_pending_pages_and_bounded_retries(env):
+    ui = UI(env)
+    ui.send('/start', deliver=False)
+    ui.send('/start', deliver=False)
+    asyncio.run(ui.app.deliver())
+    assert sum(m == 'sendMessage' for m, _ in ui.api.calls) == 1
+    ui.api.fail = BaleError(429)
+    ui.send(action='profile')
+    with env.db.transaction() as s:
+        row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
+        row.attempts = 11
+        row.available_at = utcnow()-timedelta(seconds=1)
+    asyncio.run(ui.app.deliver())
+    with env.db.transaction() as s:
+        assert s.scalar(select(Outbox).order_by(Outbox.id.desc())).failed
+
+
+def test_all_form_prompts_have_exit_controls(env):
+    from handlers import admin, food, payments, tickets, users
+    from states import FORMS, start
+    from services.ticket_service import create_ticket
+    with env.db.transaction() as s:
+        user = actor(s, env, 'super')
+        ticket = create_ticket(s, env.cfg, user, RoleName.FINANCIAL_MANAGER, 'موضوع', 'متن نمونه')
+        common = {'summary': 'نمونه', 'user_id': env.ids['student'], 'field': 'phone',
+                  'ticket_id': ticket.id, 'payment_id': 1, 'reservation_id': 1,
+                  'menu_id': env.menu_id, 'source': '2026-11-05', 'target': '2026-11-06'}
+        for name in FORMS:
+            ctx = Context(s, env.cfg, user)
+            start(ctx, name, common)
+            nav = navigation.get(ctx)
+            actions = nav.view['actions'].values()
+            assert {'back', 'home', 'cancel'} <= set(actions), name
+            assert all(len(key.encode()) <= 64 for key in nav.view['actions']), name
+
+
+def test_schema_v2_upgrade_preserves_data_and_backs_up(env):
+    from models import Setting
+    from pathlib import Path
+    with env.db.transaction() as s:
+        s.get(Setting, 'schema_version').value = 2
+    env.db.initialize()
+    with env.db.transaction() as s:
+        assert s.get(Setting, 'schema_version').value == 3
+        assert s.scalar(select(func.count()).select_from(User)) == 6
+    assert list((Path(env.db.engine.url.database).parent/'backups').glob('*.db'))

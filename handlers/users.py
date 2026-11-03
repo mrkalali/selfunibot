@@ -46,7 +46,10 @@ FORMS["register"] = Form(
 
 
 def home(ctx):
+    from navigation import reset
     clear(ctx)
+    reset(ctx)
+    ctx.route = 'home'
     buttons = [
         ("🍽 رزرو غذا", "menu:dates:0"),
         ("📅 منوی هفتگی", "week:0"),

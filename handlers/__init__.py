@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 import states
-from keyboards import keyboard
+import navigation
 from models import Outbox
 from permissions import DomainError
 from services.common import label
@@ -18,30 +18,15 @@ class Context:
     can_edit: bool = False
     guard: object = None
     ticket_guard: int | None = None
+    remember: bool = True
+    error_text: str | None = None
+    route: str | None = None
 
     def respond(self, text, markup=None):
-        # Keep every API message below the documented 4096-character limit.
-        chunks = [text[i : i + 3500] for i in range(0, len(text), 3500)] or ["خانه"]
-        for i, chunk in enumerate(chunks):
-            payload = {"chat_id": self.user.chat_id, "text": chunk}
-            if i == len(chunks) - 1 and markup:
-                payload["reply_markup"] = markup
-            method = "sendMessage"
-            if self.can_edit and len(chunks) == 1:
-                method = "editMessageText"
-                payload["message_id"] = self.message_id
-                # Explicit empty keyboard clears buttons from the previous view.
-                payload.setdefault("reply_markup", {"inline_keyboard": []})
-            self.can_edit = False
-            self.session.add(
-                Outbox(
-                    method=method,
-                    payload=payload,
-                    actor_id=self.user.id,
-                    permission=self.guard,
-                    ticket_id=self.ticket_guard,
-                )
-            )
+        if self.error_text:
+            text = self.error_text + '\n\n────────\n\n' + text
+            self.error_text = None
+        navigation.show(self, text, markup, remember=self.remember)
 
     def photo(self, file_id, caption):
         self.session.add(
@@ -66,6 +51,9 @@ def dispatch(ctx, *, action=None, text=None, image=None):
         raise DomainError("حساب شما غیرفعال است. با پشتیبانی دانشگاه تماس بگیرید.")
     if text and text.startswith("/"):
         text = text.split()[0].split("@")[0]
+    if navigation.handle(ctx, 'cancel' if text == '/cancel' else action):
+        return
+    ctx.route = action if action and action.split(':')[0] in navigation.READ_ROUTES else None
     if users.handle(ctx, action, text):
         return
     if text == "/admin":
@@ -83,10 +71,7 @@ def dispatch(ctx, *, action=None, text=None, image=None):
     for handler in (food, payments, tickets, admin):
         if handler.handle(ctx, action, text):
             return
-    ctx.respond(
-        "این گزینه منقضی شده یا پیام قابل پردازش نیست. از منو انتخاب کنید؛ /cancel برای خروج از فرم.",
-        keyboard(),
-    )
+    raise DomainError('ورودی معتبر نیست؛ از دکمه‌ها استفاده کنید یا ورودی همین مرحله را دوباره بفرستید.')
 
 
 def audit_label(action):

@@ -189,7 +189,7 @@ def handle(ctx, action, text):
         ctx.respond(
             card_text(SimpleNamespace(**p.card_snapshot) if p.card_snapshot else ctx.session.get(PaymentCard, p.card_id), p.expected_amount)
             + "\n\nاکنون رسید را به صورت عکس JPG یا PNG (حداکثر ۵ مگابایت) بفرستید. شماره پیگیری اختیاری را در توضیح عکس بنویسید.",
-            keyboard([("انصراف", "cancel")], f"rv:{r.id}"),
+            keyboard([("❌ انصراف", "cancel")], f"rv:{r.id}"),
         )
     elif parts[0] == "queue":
         offset = number(parts[1])
