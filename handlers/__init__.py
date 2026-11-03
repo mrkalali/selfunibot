@@ -21,6 +21,7 @@ class Context:
     remember: bool = True
     error_text: str | None = None
     route: str | None = None
+    command_id: int | None = None
 
     def respond(self, text, markup=None):
         if self.error_text:

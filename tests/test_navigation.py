@@ -35,6 +35,8 @@ class UI:
         return update
 
     def process(self, update, deliver=True):
+        if hasattr(self.api, 'record_input'):
+            self.api.record_input(update)
         asyncio.run(self.app.process_update(update))
         if deliver:
             asyncio.run(self.app.deliver(100))
@@ -195,7 +197,7 @@ def test_fallback_order(env, delete_fails, markup_fails):
     old_id = ui.view().message_id
     ui.send(action='profile')
     methods = [m for m, _ in ui.api.calls if m != 'answerCallbackQuery']
-    assert methods == ['sendMessage', 'editMessageText', 'deleteMessage'] + (['editMessageReplyMarkup'] if delete_fails else []) + ['sendMessage']
+    assert methods == ['deleteMessage', 'sendMessage', 'editMessageText', 'deleteMessage'] + (['editMessageReplyMarkup'] if delete_fails else []) + ['sendMessage']
     assert ui.view().message_id != old_id
     for method, payload in ui.api.calls:
         if method == 'editMessageReplyMarkup':
@@ -295,9 +297,15 @@ def test_receipt_reference_saved_and_user_photo_not_deleted(env):
     assert ui.state() is None
     with env.db.transaction() as s:
         assert s.get(Payment, pid).receipt_file_id == 'receipt-ref'
-    assert not any(m == 'deleteMessage' for m, _ in ui.api.calls)
+    assert all(p['message_id'] != ui.seq for m, p in ui.api.calls if m == 'deleteMessage')
     ui.send(action='back')
     assert not ui.state()  # Never restore an already-submitted receipt form.
+    ui.send('/start')
+    ui.send('/myid')
+    with env.db.transaction() as s:
+        payment = s.get(Payment, pid)
+        assert payment.receipt_file_id == 'receipt-ref' and payment.status == 'SUBMITTED'
+        assert s.get(Reservation, payment.reservation_id).status == 'PAYMENT_REVIEW'
 
 
 def test_expired_navigation_recovers_and_old_client_gets_visible_feedback(env):
@@ -377,3 +385,125 @@ def test_schema_v2_upgrade_preserves_data_and_backs_up(env):
         assert s.get(Setting, 'schema_version').value == 3
         assert s.scalar(select(func.count()).select_from(User)) == 6
     assert list((Path(env.db.engine.url.database).parent/'backups').glob('*.db'))
+
+
+class TimelineAPI(FakeAPI):
+    """Track actual chat order, deletions and still-active inline keyboards."""
+    def __init__(self, delete_error=None):
+        super().__init__()
+        self.messages = {}
+        self.next_id = 1000
+        self.delete_error = delete_error
+
+    def record_input(self, update):
+        if 'message' in update:
+            msg = update['message']
+            self.messages[msg['message_id']] = {**msg, 'input': True}
+
+    async def call(self, method, **payload):
+        self.calls.append((method, payload))
+        if method == 'deleteMessage':
+            if self.delete_error:
+                raise self.delete_error
+            self.messages.pop(payload['message_id'], None)
+        elif method == 'sendMessage':
+            self.next_id += 1
+            self.messages[self.next_id] = dict(payload)
+            return {'message_id': self.next_id}
+        elif method in {'editMessageText', 'editMessageReplyMarkup'}:
+            self.messages[payload['message_id']].update(payload)
+        return True
+
+    def active(self):
+        return [mid for mid, msg in self.messages.items()
+                if msg.get('reply_markup', {}).get('inline_keyboard')]
+
+
+@pytest.mark.parametrize('command', ['/start', '/myid', '/admin', '/cancel'])
+def test_repeated_commands_delete_input_keep_latest_menu(env, command):
+    api = TimelineAPI()
+    ui = UI(env, sender=101, api=api)
+    for _ in range(3):
+        ui.send(command)
+    assert len(api.messages) == 1
+    assert api.active() == [ui.view().message_id]
+    assert sum(m == 'sendMessage' for m, _ in api.calls) == 1
+    assert [p['message_id'] for m, p in api.calls if m == 'deleteMessage'] == [1, 2, 3]
+    if command == '/myid':
+        assert '101' in ui.text()
+
+
+@pytest.mark.parametrize('error', [BaleError(405), BaleError(403), BaleError(400, unsupported=True)])
+def test_unsupported_deletion_is_cached_and_fresh_menu_at_bottom(env, error):
+    api = TimelineAPI(delete_error=error)
+    ui = UI(env, api=api)
+    for _ in range(3):
+        ui.send('/start')
+    assert sum(m == 'deleteMessage' for m, _ in api.calls) == 1
+    assert api.active() == [ui.view().message_id]
+    assert list(api.messages)[-1] == ui.view().message_id
+    ui.app = Application(env.cfg, env.db, api)
+    ui.send('/myid')
+    assert sum(m == 'deleteMessage' for m, _ in api.calls) == 1
+    assert api.active() == [ui.view().message_id]
+
+
+def test_refresh_after_notification_keeps_notification_and_user_evidence(env):
+    from database import enqueue
+    api = TimelineAPI()
+    ui = UI(env, api=api)
+    ui.send('/start')
+    old = ui.view().message_id
+    with env.db.transaction() as s:
+        enqueue(s, 103, 'اعلان مهم پرداخت')
+    asyncio.run(ui.app.deliver())
+    notification = api.next_id
+    ui.send('پیام مهم کاربر')
+    evidence = ui.seq
+    ui.send('/myid')
+    assert old not in api.messages
+    assert notification in api.messages and evidence in api.messages
+    assert list(api.messages)[-1] == ui.view().message_id
+    assert api.active() == [ui.view().message_id]
+
+
+def test_batched_start_commands_all_cleaned_with_one_menu(env):
+    api = TimelineAPI()
+    ui = UI(env, api=api)
+    for _ in range(4):
+        ui.send('/start', deliver=False)
+    asyncio.run(ui.app.deliver())
+    assert len(api.messages) == 1
+    assert sum(m == 'sendMessage' for m, _ in api.calls) == 1
+    assert [p['message_id'] for m, p in api.calls if m == 'deleteMessage'] == [1, 2, 3, 4]
+
+
+def test_failed_command_delete_not_retried_during_send_rate_limit(env):
+    class API(FakeAPI):
+        async def call(self, method, **payload):
+            self.calls.append((method, payload))
+            if method == 'deleteMessage':
+                raise BaleError(400)
+            if method == 'sendMessage' and self.fail:
+                raise self.fail
+            return {'message_id': 500} if method == 'sendMessage' else True
+    api = API()
+    api.fail = BaleError(429, retry_after=1)
+    ui = UI(env, api=api)
+    ui.send('/start')
+    with env.db.transaction() as s:
+        row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
+        row.available_at = utcnow()-timedelta(seconds=1)
+    api.fail = None
+    asyncio.run(ui.app.deliver())
+    assert sum(m == 'deleteMessage' for m, _ in api.calls) == 1
+    assert ui.view().message_id == 500
+
+
+def test_command_caption_and_extra_content_are_not_deleted(env):
+    api = TimelineAPI()
+    ui = UI(env, api=api)
+    ui.send('/start متن اضافی مهم')
+    ui.send(photo=[{'file_id': 'evidence', 'width': 1, 'height': 1}], caption='/start')
+    assert 1 in api.messages and 2 in api.messages
+    assert not any(m == 'deleteMessage' for m, _ in api.calls)

@@ -15,12 +15,13 @@ from permissions import DomainError
 
 
 class BaleError(Exception):
-    def __init__(self, code=0, *, retry_after=0, unchanged=False, ambiguous=False):
+    def __init__(self, code=0, *, retry_after=0, unchanged=False, ambiguous=False, unsupported=False):
         super().__init__(f"Bale API failure ({code})")
         self.code = code
         self.retry_after = retry_after
         self.unchanged = unchanged
         self.ambiguous = ambiguous
+        self.unsupported = unsupported
 
 
 def plain_text(value):
@@ -85,6 +86,8 @@ class BaleClient:
                 body.get("error_code", response.status_code),
                 retry_after=delay if isinstance(delay, (int, float)) else 0,
                 unchanged="not modified" in str(body.get("description", "")).lower(),
+                unsupported=any(term in str(body.get('description', '')).lower()
+                                for term in ('unsupported', 'not supported', 'method not found')),
             )
         return body.get("result")
 

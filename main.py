@@ -145,6 +145,11 @@ class Application:
                     event["message"].get("message_id"),
                     event["can_edit"],
                 )
+                if not event['callback_id']:
+                    if navigation.is_command(event):
+                        ctx.command_id = event['message']['message_id']
+                    else:
+                        navigation.set_tail(s, user.id, False)
                 callback_id = event['callback_id']
                 if callback_id and s.get(ProcessedCallback, callback_id):
                     put_setting(s, 'poll_offset', update_id + 1)
@@ -217,8 +222,16 @@ class Application:
                 if row.method == 'navigation':
                     nav = s.get(Navigation, row.actor_id)
                     if not nav or row.payload['token'] != nav.view.get('token'):
-                        row.failed = True  # Superseded UI, never deliver an old page.
-                        continue
+                        if row.payload.get('_command_id') and not row.payload.get('_command_done'):
+                            # Rapid commands can supersede a menu before delivery,
+                            # but each disposable input still needs one cleanup.
+                            row.method = 'cleanupCommand'
+                            row.payload = {'chat_id': row.payload['chat_id'],
+                                           'message_id': row.payload['_command_id']}
+                            row.permission, row.ticket_id = None, None
+                        else:
+                            row.failed = True  # Superseded UI, never deliver it.
+                            continue
                 if row.actor_id:
                     actor = s.get(User, row.actor_id)
                     try:
@@ -234,11 +247,21 @@ class Application:
                         row.failed = True
                         continue
                 row_id, method, payload, actor_id = row.id, row.method, dict(row.payload), row.actor_id
+                if method in {'sendMessage', 'sendPhoto'}:
+                    # Even a timed-out send may have reached Bale below the UI.
+                    recipient = s.scalar(select(User).where(User.chat_id == payload.get('chat_id')))
+                    if recipient:
+                        navigation.set_tail(s, recipient.id, False)
             error = None
             message_id = None
             try:
                 if method == 'navigation':
                     message_id = await navigation.deliver(self.api, self.db, row_id, actor_id, payload)
+                elif method == 'cleanupCommand':
+                    removed = await navigation.delete_once(self.api, self.db, **payload)
+                    if not removed:
+                        with self.db.transaction() as s:
+                            navigation.set_tail(s, actor_id, False)
                 else:
                     await self.api.call(method, **payload)
             except BaleError as exc:
@@ -252,7 +275,8 @@ class Application:
                         s.get(Navigation, actor_id).message_id = message_id
                 else:
                     row.failed = (
-                        error.ambiguous or error.code in {400, 401, 403, 404} or row.attempts >= 12
+                        error.ambiguous or error.unsupported
+                        or error.code in {400, 401, 403, 404, 405, 501} or row.attempts >= 12
                     )
                     row.available_at = utcnow() + timedelta(
                         seconds=max(error.retry_after, min(3600, 2**row.attempts))

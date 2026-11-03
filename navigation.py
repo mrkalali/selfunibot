@@ -1,21 +1,83 @@
 """Durable single-message navigation, using the existing transactional outbox."""
 
 import secrets
+import logging
 from copy import deepcopy
 from datetime import datetime, timedelta
 
 from bale_api import BaleError
 from keyboards import keyboard
-from models import Conversation, Navigation, Outbox, utcnow
+from models import Conversation, Navigation, Outbox, Setting, utcnow
+from database import put_setting
 from permissions import DomainError, require
 
 STALE = '⚠️ این منو دیگر فعال نیست. لطفاً از منوی جدید استفاده کنید.'
 TTL = timedelta(minutes=30)
+log = logging.getLogger('selfunibot.navigation')
+COMMANDS = frozenset({'/start', '/myid', '/admin', '/cancel'})
 READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'mine',
     'rv', 'foods', 'menus', 'weekedit', 'week', 'mday', 'menuedit', 'pay', 'queue',
     'review', 'cards', 'mypayments', 'history', 'refunds', 'tickets', 'ticket',
     'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers',
     'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery'})
+
+
+def is_command(event):
+    text = event.get('text')
+    message = event['message']
+    # Only standalone navigation commands are disposable; never photo captions
+    # or commands with extra text that might contain evidence or user content.
+    return (isinstance(text, str) and len(text.split()) == 1
+            and text.strip().split('@')[0] in COMMANDS
+            and type(message.get('message_id')) is int
+            and not any(message.get(k) for k in ('photo', 'document', 'video', 'audio')))
+
+
+def set_tail(session, user_id, value):
+    put_setting(session, f'nav_tail:{user_id}', value)
+
+
+def at_tail(session, user_id):
+    row = session.get(Setting, f'nav_tail:{user_id}')
+    return row is not None and row.value is True
+
+
+def unavailable(session, method, chat_id):
+    return session.get(Setting, f'nav_disabled:{method}:{chat_id}') is not None
+
+
+def record_limitation(db, method, chat_id, error):
+    # Store only capability flags, never API descriptions or token-bearing URLs.
+    log.warning('navigation_api_failure method=%s code=%s', method, error.code)
+    if error.unsupported or error.code in {403, 405, 501}:
+        with db.transaction() as s:
+            put_setting(s, f'nav_disabled:{method}:{chat_id}', True)
+
+
+async def delete_once(api, db, chat_id, message_id):
+    with db.transaction() as s:
+        if unavailable(s, 'deleteMessage', chat_id):
+            return False
+    try:
+        await api.call('deleteMessage', chat_id=chat_id, message_id=message_id)
+        return True
+    except BaleError as error:
+        record_limitation(db, 'deleteMessage', chat_id, error)
+        return False
+
+
+async def retire(api, db, chat_id, message_id):
+    if await delete_once(api, db, chat_id, message_id):
+        return
+    with db.transaction() as s:
+        if unavailable(s, 'editMessageReplyMarkup', chat_id):
+            return
+    try:
+        await api.call('editMessageReplyMarkup', chat_id=chat_id, message_id=message_id,
+                       reply_markup={'inline_keyboard': []})
+    except BaleError as error:
+        if not error.unchanged:
+            record_limitation(db, 'editMessageReplyMarkup', chat_id, error)
 
 
 def get(ctx):
@@ -98,11 +160,15 @@ def show(ctx, text, markup=None, *, remember=True, page=0):
                 'page': page, 'form': form, 'permission': ctx.guard,
                 'ticket_id': ctx.ticket_guard, 'route': ctx.route if not form else None}
     row.updated_at = utcnow()
-    ctx.session.add(Outbox(method='navigation', actor_id=ctx.user.id,
+    pending = Outbox(method='navigation', actor_id=ctx.user.id,
         permission=ctx.guard, ticket_id=ctx.ticket_guard,
         payload={'chat_id': ctx.user.chat_id, 'text': pages[page] +
                  (f'\n\n{page+1} / {len(pages)}' if len(pages)>1 else ''),
-                 'reply_markup': shown_markup, 'token': token}))
+                 'reply_markup': shown_markup, 'token': token})
+    # Command cleanup belongs to the same durable outbox item as its menu.
+    if ctx.command_id is not None:
+        pending.payload = {**pending.payload, '_command_id': ctx.command_id}
+    ctx.session.add(pending)
 
 
 def reset(ctx):
@@ -203,38 +269,37 @@ async def deliver(api, db, row_id, user_id, payload):
     Network/429/5xx errors during edits are retried by the outbox, never converted
     into new messages. Persist fallback progress so retries cannot delete the new UI.
     """
-    payload = dict(payload)
-    payload.pop('token')
+    command_id = payload.get('_command_id')
+    payload = {k: v for k, v in payload.items() if k != 'token' and not k.startswith('_')}
     with db.transaction() as s:
         nav = s.get(Navigation, user_id)
         message_id = nav.message_id
         row = s.get(Outbox, row_id)
         replacing = row.payload.get('_replace', False)
         sending = row.payload.get('_sending', False)
-    payload.pop('_replace', None)
-    payload.pop('_sending', None)
+        command_done = row.payload.get('_command_done', False)
+        force_bottom = row.payload.get('_force_bottom', False)
+        edit_disabled = unavailable(s, 'editMessageText', payload['chat_id'])
     if sending:
         raise BaleError(0, ambiguous=True)
+    if command_id is not None and not command_done:
+        removed = await delete_once(api, db, payload['chat_id'], command_id)
+        with db.transaction() as s:
+            force_bottom = not removed or not at_tail(s, user_id)
+            row = s.get(Outbox, row_id)
+            row.payload = {**row.payload, '_command_done': True, '_force_bottom': force_bottom}
     if message_id is not None and not replacing:
-        try:
-            await api.call('editMessageText', message_id=message_id, **payload)
-            return message_id
-        except BaleError as exc:
-            if exc.unchanged:
-                return message_id
-            if exc.code not in {400, 404, 405, 501}:
-                raise
-        try:
-            await api.call('deleteMessage', chat_id=payload['chat_id'], message_id=message_id)
-        except BaleError as exc:
-            if exc.code not in {400, 403, 404, 405, 501}:
-                raise
+        if not force_bottom and not edit_disabled:
             try:
-                await api.call('editMessageReplyMarkup', chat_id=payload['chat_id'],
-                               message_id=message_id, reply_markup={'inline_keyboard': []})
+                await api.call('editMessageText', message_id=message_id, **payload)
+                return message_id
             except BaleError as exc:
-                if exc.code not in {400, 403, 404, 405, 501} and not exc.unchanged:
+                if exc.unchanged:
+                    return message_id
+                if exc.code not in {400, 403, 404, 405, 501} and not exc.unsupported:
                     raise
+                record_limitation(db, 'editMessageText', payload['chat_id'], exc)
+        await retire(api, db, payload['chat_id'], message_id)
         with db.transaction() as s:
             row = s.get(Outbox, row_id)
             row.payload = {**row.payload, '_replace': True}
@@ -255,4 +320,6 @@ async def deliver(api, db, row_id, user_id, payload):
         raise
     if not isinstance(result, dict) or type(result.get('message_id')) is not int:
         raise BaleError(0, ambiguous=True)
+    with db.transaction() as s:
+        set_tail(s, user_id, True)
     return result['message_id']

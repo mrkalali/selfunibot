@@ -157,3 +157,19 @@ def test_receipt_rejects_non_image_and_oversize(content, limit):
         await api.close()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('description', ['Unsupported operation', 'Method not found', 'Method is not supported'])
+def test_unsupported_method_classification_without_logging_description(description):
+    async def exercise():
+        api = BaleClient('123:secret', transport=httpx.MockTransport(
+            lambda r: httpx.Response(400, json={'ok': False, 'error_code': 400,
+                                               'description': description})))
+        try:
+            with pytest.raises(BaleError) as error:
+                await api.call('deleteMessage', chat_id=103, message_id=1)
+            assert error.value.unsupported
+            assert description not in str(error.value) and 'secret' not in str(error.value)
+        finally:
+            await api.close()
+    asyncio.run(exercise())
