@@ -222,7 +222,7 @@ class Application:
                 if row.method == 'navigation':
                     nav = s.get(Navigation, row.actor_id)
                     if not nav or row.payload['token'] != nav.view.get('token'):
-                        if row.payload.get('_command_id') and not row.payload.get('_command_done'):
+                        if row.payload.get('_command_id') and not row.payload.get('_command_done') and not row.payload.get('_start'):
                             # Rapid commands can supersede a menu before delivery,
                             # but each disposable input still needs one cleanup.
                             row.method = 'cleanupCommand'
@@ -244,7 +244,7 @@ class Application:
                         if row.ticket_id:
                             accessible(s, self.config, actor, row.ticket_id)
                     except DomainError:
-                        if row.method == 'navigation' and row.payload.get('_command_id') and not row.payload.get('_command_done'):
+                        if row.method == 'navigation' and row.payload.get('_command_id') and not row.payload.get('_command_done') and not row.payload.get('_start'):
                             row.method = 'cleanupCommand'
                             row.payload = {'chat_id': row.payload['chat_id'],
                                            'message_id': row.payload['_command_id']}
@@ -293,6 +293,8 @@ class Application:
                         error.code,
                         row.failed,
                     )
+            if error is None and method == 'navigation' and payload.get('_start_ids'):
+                await navigation.finish_start(self.api, self.db, row_id, actor_id, message_id)
             await asyncio.sleep(0.06)
 
     async def run(self):

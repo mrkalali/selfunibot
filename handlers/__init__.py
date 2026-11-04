@@ -22,6 +22,7 @@ class Context:
     error_text: str | None = None
     route: str | None = None
     command_id: int | None = None
+    start_command: bool = False
 
     def respond(self, text, markup=None):
         if self.error_text:
@@ -48,12 +49,16 @@ class Context:
 def dispatch(ctx, *, action=None, text=None, image=None):
     from handlers import admin, food, payments, tickets, users
 
-    if ctx.user.blocked:
-        raise DomainError("حساب شما غیرفعال است. با پشتیبانی دانشگاه تماس بگیرید.")
     if text and text.startswith("/"):
         command = text.split()[0].split("@")[0]
         if command in navigation.COMMANDS:
             text = command
+    ctx.start_command = text == '/start'
+    if ctx.user.blocked:
+        raise DomainError("حساب شما غیرفعال است. با پشتیبانی دانشگاه تماس بگیرید.")
+    if ctx.start_command:
+        users.handle(ctx, None, text)
+        return
     if navigation.handle(ctx, 'cancel' if text == '/cancel' else action):
         return
     ctx.route = action if action and action.split(':')[0] in navigation.READ_ROUTES else None

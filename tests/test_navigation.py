@@ -191,13 +191,13 @@ def test_fallback_order(env, delete_fails, markup_fails):
             self.calls.append((method, payload))
             if method == 'editMessageText' or method == 'deleteMessage' and delete_fails or method == 'editMessageReplyMarkup' and markup_fails:
                 raise BaleError(400)
-            return {'message_id': len(self.calls)} if method == 'sendMessage' else True
+            return {'message_id': 1000 + len(self.calls)} if method == 'sendMessage' else True
     ui = UI(env, api=API())
     ui.send('/start')
     old_id = ui.view().message_id
     ui.send(action='profile')
     methods = [m for m, _ in ui.api.calls if m != 'answerCallbackQuery']
-    assert methods == ['deleteMessage', 'sendMessage', 'editMessageText', 'deleteMessage'] + (['editMessageReplyMarkup'] if delete_fails else []) + ['sendMessage']
+    assert methods == ['sendMessage', 'deleteMessage', 'editMessageText', 'deleteMessage'] + (['editMessageReplyMarkup'] if delete_fails else []) + ['sendMessage']
     assert ui.view().message_id != old_id
     for method, payload in ui.api.calls:
         if method == 'editMessageReplyMarkup':
@@ -620,3 +620,113 @@ def test_delete_requires_explicit_api_confirmation(env):
         async def call(self, method, **payload):
             return False
     assert asyncio.run(navigation.cleanup_user_message(API(), env.db, 103, 1)) is False
+
+
+class StartAPI(TimelineAPI):
+    """Reject missing edits; assert a tracked menu exists before every cleanup."""
+    def __init__(self, env, **kwargs):
+        super().__init__(**kwargs)
+        self.env = env
+        self.send_error = None
+
+    async def call(self, method, **payload):
+        if method == 'sendMessage' and self.send_error:
+            self.calls.append((method, payload))
+            raise self.send_error
+        if method == 'editMessageText' and payload['message_id'] not in self.messages:
+            self.calls.append((method, payload))
+            raise BaleError(400)
+        if method == 'deleteMessage':
+            with self.env.db.transaction() as s:
+                user = s.scalar(select(User).where(User.chat_id == payload['chat_id']))
+                active_id = s.get(Navigation, user.id).message_id
+                assert active_id in self.active()
+                assert active_id != payload['message_id']
+        return await super().call(method, **payload)
+
+
+@pytest.mark.parametrize('language', ['fa', 'en'])
+@pytest.mark.parametrize('sender', [777, 103, 101])
+def test_start_language_independent_screen_before_cleanup(env, language, sender):
+    ui = UI(env, sender=sender, api=StartAPI(env))
+    ui.send('/start', **{'from': {'id': sender, 'language_code': language}})
+    assert ui.api.calls[0][0] == 'sendMessage'
+    assert ui.api.active() == [ui.view().message_id]
+    assert 1 not in ui.api.messages
+    if sender == 777:
+        assert ui.state().flow == 'register' and ui.state().data['step'] == 0
+    else:
+        assert 'خوش آمدید' in ui.text()
+        assert ('admin' in ui.view().view['actions'].values()) == (sender == 101)
+    ui.send('/start@selfunibot payload')
+    assert len(ui.api.messages) == 1
+
+
+@pytest.mark.parametrize('stale_id', [999, 0, -1, 2])
+def test_start_recovers_missing_or_invalid_menu_id(env, stale_id):
+    api = StartAPI(env)
+    ui = UI(env, api=api)
+    ui.send('/start')
+    api.messages.clear()  # Previous conversation/menu is no longer available.
+    with env.db.transaction() as s:
+        s.get(Navigation, env.ids['student']).message_id = stale_id
+    ui.send('/start')
+    assert api.active() == [ui.view().message_id]
+    assert 2 not in api.messages
+
+
+@pytest.mark.parametrize('failure', [BaleError(0), BaleError(429), BaleError(403)])
+def test_start_send_failure_preserves_start_and_old_menu(env, failure):
+    api = StartAPI(env)
+    ui = UI(env, api=api)
+    ui.send('/start')
+    old_id = ui.view().message_id
+    with env.db.transaction() as s:
+        navigation.set_tail(s, env.ids['student'], False)
+    api.send_error = failure
+    before = len(api.calls)
+    ui.send('/start')
+    assert 2 in api.messages and old_id in api.messages
+    assert ui.view().message_id == old_id
+    assert not any(m == 'deleteMessage' for m, _ in api.calls[before:])
+    api.send_error = None
+    ui.send('/start')
+    assert api.active() == [ui.view().message_id]
+    assert ui.view().message_id != old_id
+
+
+def test_start_cleanup_failure_keeps_menu_visible(env):
+    api = StartAPI(env, delete_error=BaleError(405))
+    ui = UI(env, api=api)
+    for _ in range(3):
+        ui.send('/start')
+        assert api.active() == [ui.view().message_id]
+    assert sum(m == 'deleteMessage' for m, _ in api.calls) == 1
+
+
+def test_batched_starts_wait_for_successful_menu_before_any_cleanup(env):
+    api = StartAPI(env)
+    ui = UI(env, api=api)
+    for _ in range(3):
+        ui.send('/start', deliver=False)
+    api.send_error = BaleError(429)
+    asyncio.run(ui.app.deliver())
+    assert not any(m == 'deleteMessage' for m, _ in api.calls)
+    assert {1, 2, 3} <= set(api.messages)
+    api.send_error = None
+    with env.db.transaction() as s:
+        row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
+        row.available_at = utcnow()-timedelta(seconds=1)
+    asyncio.run(ui.app.deliver())
+    assert api.active() == [ui.view().message_id]
+    assert len(api.messages) == 1
+
+
+def test_start_not_deleted_when_delivery_is_denied(env):
+    api = TimelineAPI()
+    ui = UI(env, api=api)
+    with env.db.transaction() as s:
+        actor(s, env).blocked = True
+    ui.send('/start')
+    assert 1 in api.messages
+    assert not any(m == 'deleteMessage' for m, _ in api.calls)

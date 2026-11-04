@@ -4,6 +4,7 @@ import secrets
 import logging
 from copy import deepcopy
 from datetime import datetime, timedelta
+from sqlalchemy import select
 
 from bale_api import BaleError
 from keyboards import keyboard
@@ -174,6 +175,18 @@ def show(ctx, text, markup=None, *, remember=True, page=0):
     # Keep legacy metadata names for queued jobs; they now cover all plain text.
     if ctx.command_id is not None:
         pending.payload = {**pending.payload, '_command_id': ctx.command_id}
+    # A superseded /start must also wait for a successfully displayed page.
+    start_ids = []
+    for previous in ctx.session.scalars(select(Outbox).where(
+        Outbox.actor_id == ctx.user.id, Outbox.method == 'navigation',
+        Outbox.sent_at.is_(None), Outbox.failed.is_(False)
+    ).order_by(Outbox.id)):
+        start_ids.extend(previous.payload.get('_start_ids', []))
+    if ctx.start_command and ctx.command_id is not None:
+        start_ids.append(ctx.command_id)
+        pending.payload = {**pending.payload, '_start': True}
+    if start_ids:
+        pending.payload = {**pending.payload, '_start_ids': list(dict.fromkeys(start_ids))}
     ctx.session.add(pending)
 
 
@@ -276,6 +289,7 @@ async def deliver(api, db, row_id, user_id, payload):
     into new messages. Persist fallback progress so retries cannot delete the new UI.
     """
     command_id = payload.get('_command_id')
+    start = payload.get('_start', False)
     payload = {k: v for k, v in payload.items() if k != 'token' and not k.startswith('_')}
     with db.transaction() as s:
         nav = s.get(Navigation, user_id)
@@ -286,9 +300,13 @@ async def deliver(api, db, row_id, user_id, payload):
         command_done = row.payload.get('_command_done', False)
         force_bottom = row.payload.get('_force_bottom', False)
         edit_disabled = unavailable(s, 'editMessageText', payload['chat_id'])
+        if start:
+            force_bottom = not at_tail(s, user_id)
+            if type(message_id) is not int or message_id == command_id:
+                message_id = None
     if sending:
         raise BaleError(0, ambiguous=True)
-    if command_id is not None and not command_done:
+    if command_id is not None and not command_done and not start:
         removed = await cleanup_user_message(api, db, payload['chat_id'], command_id)
         with db.transaction() as s:
             force_bottom = not removed or not at_tail(s, user_id)
@@ -297,7 +315,9 @@ async def deliver(api, db, row_id, user_id, payload):
     if message_id is not None and not replacing:
         if not force_bottom and not edit_disabled:
             try:
-                await api.call('editMessageText', message_id=message_id, **payload)
+                result = await api.call('editMessageText', message_id=message_id, **payload)
+                if start and (result is None or result is False):
+                    raise BaleError(400)
                 return message_id
             except BaleError as exc:
                 if exc.unchanged:
@@ -305,11 +325,17 @@ async def deliver(api, db, row_id, user_id, payload):
                 if exc.code not in {400, 403, 404, 405, 501} and not exc.unsupported:
                     raise
                 record_limitation(db, 'editMessageText', payload['chat_id'], exc)
-        await retire(api, db, payload['chat_id'], message_id)
-        with db.transaction() as s:
-            row = s.get(Outbox, row_id)
-            row.payload = {**row.payload, '_replace': True}
-            s.get(Navigation, user_id).message_id = None
+        if start:
+            # Keep the old menu until the replacement is confirmed and tracked.
+            with db.transaction() as s:
+                row = s.get(Outbox, row_id)
+                row.payload = {**row.payload, '_start_retire_id': message_id}
+        else:
+            await retire(api, db, payload['chat_id'], message_id)
+            with db.transaction() as s:
+                row = s.get(Outbox, row_id)
+                row.payload = {**row.payload, '_replace': True}
+                s.get(Navigation, user_id).message_id = None
     with db.transaction() as s:
         row = s.get(Outbox, row_id)
         row.payload = {**row.payload, '_sending': True}
@@ -329,3 +355,19 @@ async def deliver(api, db, row_id, user_id, payload):
     with db.transaction() as s:
         set_tail(s, user_id, True)
     return result['message_id']
+
+
+async def finish_start(api, db, row_id, user_id, message_id):
+    """Only called after successful menu delivery and active-ID persistence."""
+    with db.transaction() as s:
+        payload = dict(s.get(Outbox, row_id).payload)
+    for command_id in payload.get('_start_ids', []):
+        if command_id == message_id:
+            continue  # Never delete the active menu, even with corrupt old IDs.
+        removed = await cleanup_user_message(api, db, payload['chat_id'], command_id)
+        if not removed and not payload.get('_sending'):
+            with db.transaction() as s:
+                set_tail(s, user_id, False)
+    old_id = payload.get('_start_retire_id')
+    if old_id is not None and old_id != message_id:
+        await retire(api, db, payload['chat_id'], old_id)
