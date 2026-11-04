@@ -301,7 +301,9 @@ async def deliver(api, db, row_id, user_id, payload):
         force_bottom = row.payload.get('_force_bottom', False)
         edit_disabled = unavailable(s, 'editMessageText', payload['chat_id'])
         if start:
-            force_bottom = not at_tail(s, user_id)
+            # Opening the bot must produce a new visible message. A successful
+            # edit of cached history does not establish a fresh startup screen.
+            force_bottom = True
             if type(message_id) is not int or message_id == command_id:
                 message_id = None
     if sending:

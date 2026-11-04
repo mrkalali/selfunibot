@@ -427,8 +427,8 @@ def test_repeated_commands_delete_input_keep_latest_menu(env, command):
         ui.send(command)
     assert len(api.messages) == 1
     assert api.active() == [ui.view().message_id]
-    assert sum(m == 'sendMessage' for m, _ in api.calls) == 1
-    assert [p['message_id'] for m, p in api.calls if m == 'deleteMessage'] == [1, 2, 3]
+    assert sum(m == 'sendMessage' for m, _ in api.calls) == (3 if command == '/start' else 1)
+    assert [p['message_id'] for m, p in api.calls if m == 'deleteMessage' and p['message_id'] < 1000] == [1, 2, 3]
     if command == '/myid':
         assert '101' in ui.text()
 
@@ -730,3 +730,37 @@ def test_start_not_deleted_when_delivery_is_denied(env):
     ui.send('/start')
     assert 1 in api.messages
     assert not any(m == 'deleteMessage' for m, _ in api.calls)
+
+
+@pytest.mark.parametrize('sender', [777, 103, 101])
+def test_start_sends_visible_screen_when_cached_menu_is_not_visible(env, sender):
+    class ReopenedChatAPI(StartAPI):
+        hidden = None
+
+        def active(self):
+            # Editing server-side history does not add a new visible message.
+            return [mid for mid in super().active() if mid != self.hidden]
+
+    api = ReopenedChatAPI(env)
+    ui = UI(env, sender=sender, api=api)
+    ui.send('/start')
+    api.hidden = ui.view().message_id
+    before = len(api.calls)
+    ui.send('/start')
+    assert api.calls[before][0] == 'sendMessage'
+    assert api.active() == [ui.view().message_id]
+    assert ui.view().message_id != api.hidden
+    assert api.hidden not in api.messages
+    if sender == 777:
+        assert ui.state().flow == 'register'
+        ui.send('محمد')
+        assert ui.state().data['values']['first_name'] == 'محمد'
+    else:
+        assert 'خوش آمدید' in ui.text()
+        assert ('admin' in ui.view().view['actions'].values()) == (sender == 101)
+        ui.send(action='profile')
+        ui.send('متن نامرتبط')
+        assert 'خوش آمدید' in ui.text()
+    assert ui.seq not in api.messages  # Subsequent text cleanup still works.
+    assert len(api.messages) == 1
+    assert sum(m == 'sendMessage' for m, _ in api.calls) == 2
