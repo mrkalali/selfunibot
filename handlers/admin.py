@@ -1,5 +1,3 @@
-from collections import defaultdict
-
 from sqlalchemy import func, select
 
 from database import get_setting
@@ -131,10 +129,11 @@ def extended(ctx,parts):
     if not parts: return False
     action=parts[0]
     if action in {'financial','reports'}:
-        options=[(Permission.PAYMENTS,'صف رسیدها','queue:0'),(Permission.CARDS,'کارت‌های بانکی','cards:0'),
+        options=[(Permission.PAYMENTS,'صف رسیدها','queue:0'),(Permission.PAYMENTS,'🧾 مدیریت رسیدها','receipts'),(Permission.CARDS,'کارت‌های بانکی','cards:0'),
             (Permission.FINANCE,'تاریخچه','history:0'),(Permission.FINANCE,'بازپرداخت‌ها','refunds:0'),
             (Permission.FINANCE,'گزارش مالی','finance')] if action=='financial' else [
-            (Permission.KITCHEN,'آمار امروز','kitchen'),(Permission.KITCHEN,'تاریخ دیگر','kitchendate')]
+            (Permission.KITCHEN,'انتخاب تاریخ آمار غذا','reportdates:food:0'),(Permission.KITCHEN,'آمار امروز','kitchen'),
+            (Permission.RESERVATIONS,'گزارش رزروها با تاریخ','reportdates:reservations:0')]
         buttons=[(title,target) for permission,title,target in options if allowed(ctx.session,ctx.config,ctx.user,permission)]
         if not buttons: raise DomainError('اجازه دسترسی ندارید.')
         ctx.respond('💳 مدیریت مالی' if action=='financial' else '📊 گزارش‌ها',keyboard(buttons,'admin',columns=2))
@@ -186,9 +185,11 @@ def dashboard(ctx):
     options = [
         (Permission.MENU,'🍽 غذاها','foods:0'),(Permission.MENU,'📅 منوی هفتگی','weekedit:0'),
         (Permission.RESERVATIONS,'📋 رزروها و تحویل','reservations:0'),
+        (Permission.RESERVATIONS,'📋 گزارش رزروها','reportdates:reservations:0'),
         (Permission.USERS,'👥 کاربران','users:0'), (Permission.USERS_EDIT,'✏️ اصلاح مشخصات','users:0'),
         (Permission.ROLES,'🛡 نقش‌ها','roles:0'),(Permission.GROUPS,'👥 گروه‌های رزروکننده','groups:0'),
         (Permission.PAYMENTS,'💳 مالی','financial'), (Permission.CARDS,'💳 کارت‌ها','cards:0'),
+        (Permission.PAYMENTS,'📁 فایل‌های کاربران','files'), (Permission.SETTINGS,'🗄 پایگاه داده','storage'),
         (Permission.KITCHEN,'📊 آمار غذا','reports'), (Permission.FINANCE,'📊 گزارش مالی','finance'),
         (Permission.TICKETS,'🎫 تیکت‌ها','tickets:assigned:0'),
         (Permission.SETTINGS,'⚙️ تنظیمات','settings'),(Permission.BROADCAST,'📢 اطلاعیه','broadcast'),
@@ -210,45 +211,8 @@ def dashboard(ctx):
 
 
 def kitchen(ctx, day):
-    rows = reservation_service.kitchen_report(ctx.session, ctx.config, ctx.user, day)
-    ctx.guard = Permission.KITCHEN
-    groups = defaultdict(
-        lambda: {
-            "total": 0,
-            "collected": 0,
-            "gender": defaultdict(int),
-            "category": defaultdict(int),
-        }
-    )
-    total = collected = 0
-    for menu_id, name, meal, status, gender, category, count in rows:
-        group = groups[(menu_id, name, meal)]
-        group["total"] += count
-        group["collected"] += count if status == ReservationStatus.COLLECTED else 0
-        if count:
-            group["gender"][gender] += count
-            group["category"][category] += count
-        total += count
-        collected += count if status == ReservationStatus.COLLECTED else 0
-    gender_allowed = allowed(
-        ctx.session, ctx.config, ctx.user, Permission.GENDER
-    ) and get_setting(ctx.session, ctx.config, "gender_reports")
-    heading = (
-        f"آمار {fmt(day, ctx.config.tz)}\nکل رزروهای تأییدشده: {total}\nدریافت ثبت‌شده: {collected}\nدریافت ثبت‌نشده: {total - collected}\nاعلام کاربر به معنی اثبات مستقل تحویل نیست."
-    )
-    lines = []
-    for (_, name, meal), values in groups.items():
-        lines.append(
-            f"{name} | {label(meal)}\nتعداد: {values['total']}، دریافت: {values['collected']}"
-        )
-        if gender_allowed:
-            lines.append(
-                "، ".join(f"{label(k)}: {v}" for k, v in values["gender"].items())
-            )
-        lines.append(
-            "، ".join(f"{label(k)}: {v}" for k, v in values["category"].items())
-        )
-    ctx.respond(heading + '\n\n' + ("\n".join(lines) or "وعده‌ای ثبت نشده است."), keyboard(back="admin"))
+    from handlers.reports import food
+    food(ctx, day)
 
 
 def complete_finance(ctx, data):
@@ -419,7 +383,8 @@ def handle(ctx, action, text):
     elif not parts:
         return False
     elif parts[0] == "kitchen":
-        kitchen(ctx, utcnow().astimezone(ctx.config.tz).date())
+        from services.common import today
+        kitchen(ctx, today())
     elif parts[0] in {"kitchendate", "finance", "broadcast"}:
         start(ctx, {"kitchendate": "kitchen_date"}.get(parts[0], parts[0]))
     elif parts[0] == "users":
@@ -499,8 +464,11 @@ def handle(ctx, action, text):
         require(ctx.session, ctx.config, ctx.user, Permission.RESERVATIONS)
         ctx.guard = Permission.RESERVATIONS
         offset = number(parts[1])
+        from models import ReservationArchive
         rows = ctx.session.scalars(
-            select(Reservation).order_by(Reservation.id.desc()).offset(offset).limit(11)
+            select(Reservation).where(~select(ReservationArchive.reservation_id).where(
+                ReservationArchive.reservation_id == Reservation.id).exists())
+            .order_by(Reservation.id.desc()).offset(offset).limit(11)
         ).all()
         buttons = [
             (f"رزرو {r.id} — {label(r.status)}", f"ar:{r.id}") for r in rows[:10]

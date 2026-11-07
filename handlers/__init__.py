@@ -47,7 +47,7 @@ class Context:
 
 
 def dispatch(ctx, *, action=None, text=None, image=None):
-    from handlers import admin, food, payments, tickets, users
+    from handlers import admin, food, payments, reports, storage, tickets, users
 
     if text and text.startswith("/"):
         command = text.split()[0].split("@")[0]
@@ -79,7 +79,7 @@ def dispatch(ctx, *, action=None, text=None, image=None):
         states.clear(ctx)
     elif states.handle(ctx, text, action):
         return
-    for handler in (food, payments, tickets, admin):
+    for handler in (food, payments, tickets, storage, reports, admin):
         if handler.handle(ctx, action, text):
             return
     raise DomainError('ورودی معتبر نیست؛ از دکمه‌ها استفاده کنید یا ورودی همین مرحله را دوباره بفرستید.')

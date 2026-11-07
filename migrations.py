@@ -19,20 +19,26 @@ def backup(database_path):
 
 def upgrade(engine):
     tables = inspect(engine).get_table_names()
+    version = None
     if 'settings' in tables:
         with engine.connect() as conn:
             version = conn.exec_driver_sql("SELECT value FROM settings WHERE key='schema_version'").scalar()
-        if version is not None and int(version) == 3:
+        if version is not None and int(version) == 4:
             return False
-        if version is not None and int(version) == 2 and engine.url.database != ':memory:':
+        if version is not None and int(version) in {2, 3} and engine.url.database != ':memory:':
             backup(engine.url.database)
-    migrated = upgrade_v2(engine)
-    # V3 is additive: no business tables or pending transactions are changed.
-    Base.metadata.create_all(engine)
+    migrated = upgrade_v2(engine) if str(version) != '3' else False
+    # V4 only adds receipt metadata and archive markers; existing IDs stay intact.
     with engine.begin() as conn:
-        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','3')")
+        conn.exec_driver_sql('BEGIN IMMEDIATE')
+        Base.metadata.create_all(conn)
+        conn.exec_driver_sql("""INSERT INTO receipts(payment_id,kind)
+            SELECT id,'photo' FROM payments WHERE receipt_file_id IS NOT NULL
+            AND id NOT IN (SELECT payment_id FROM receipts)""")
+        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','4')")
         # Legacy UI edits have no page token and must not replace a newer menu.
-        conn.exec_driver_sql("UPDATE outbox SET failed=1 WHERE method='editMessageText' AND sent_at IS NULL")
+        if str(version) != '3':
+            conn.exec_driver_sql("UPDATE outbox SET failed=1 WHERE method='editMessageText' AND sent_at IS NULL")
     return migrated
 
 

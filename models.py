@@ -255,6 +255,33 @@ class Payment(Base):
     )
 
 
+class Receipt(Base):
+    """Receipt details; financial facts remain on Payment after evidence removal."""
+    __tablename__ = "receipts"
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    mime_type: Mapped[str | None] = mapped_column(String(80))
+    file_size: Mapped[int | None] = mapped_column(BigInteger)
+    paid_amount: Mapped[int | None] = mapped_column(Integer)
+    paid_on: Mapped[date | None] = mapped_column(Date)
+    description: Mapped[str | None] = mapped_column(String(800))
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    __table_args__ = (
+        CheckConstraint("kind IN ('photo','document','text')"),
+        CheckConstraint("file_size IS NULL OR file_size >= 0"),
+        CheckConstraint("paid_amount IS NULL OR paid_amount > 0"),
+    )
+
+
+class ReservationArchive(Base):
+    __tablename__ = "reservation_archives"
+    reservation_id: Mapped[int] = mapped_column(ForeignKey("reservations.id"), primary_key=True)
+    archived_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    archived_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
 class Ticket(Base):
     __tablename__ = "tickets"
     id: Mapped[int] = mapped_column(primary_key=True)

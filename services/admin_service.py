@@ -128,3 +128,38 @@ def financial_report(session, config, actor, day, period):
         "start": first,
         "end": end,
     }
+
+
+def reservation_counts(session, day):
+    from models import Reservation, MealMenu, ReservationStatus as RS
+    counts = dict(session.execute(select(Reservation.status, func.count(Reservation.id))
+        .join(MealMenu).where(MealMenu.meal_date == day).group_by(Reservation.status)).all())
+    return {'total':sum(counts.values()), 'confirmed':counts.get(RS.CONFIRMED,0)+counts.get(RS.COLLECTED,0),
+            'pending':counts.get(RS.PENDING_PAYMENT,0)+counts.get(RS.PAYMENT_REVIEW,0),
+            'cancelled':counts.get(RS.CANCELLED,0), 'expired':counts.get(RS.EXPIRED,0),
+            'collected':counts.get(RS.COLLECTED,0), 'uncollected':counts.get(RS.CONFIRMED,0)}
+
+
+def food_statistics(session, config, actor, day):
+    from models import Food, MealMenu, Reservation
+    from sqlalchemy import literal
+    from permissions import allowed
+    from database import get_setting
+    require(session, config, actor, Permission.KITCHEN)
+    gender = Reservation.gender if allowed(session, config, actor, Permission.GENDER) and get_setting(session,config,'gender_reports') else literal(None)
+    return session.execute(select(MealMenu.id, Food.name, MealMenu.meal, Reservation.status,
+            Reservation.group_name, Reservation.category, gender, func.count(Reservation.id))
+        .select_from(MealMenu).join(Food).outerjoin(Reservation, Reservation.menu_id == MealMenu.id)
+        .where(MealMenu.meal_date == day).group_by(MealMenu.id, Food.name, MealMenu.meal,
+            Reservation.status, Reservation.group_name, Reservation.category, gender)
+        .order_by(MealMenu.id)).all()
+
+
+def reservation_report(session, config, actor, day, offset=0, limit=11):
+    from models import Food, MealMenu, Reservation
+    require(session, config, actor, Permission.RESERVATIONS)
+    latest = select(func.max(Payment.id)).where(Payment.reservation_id == Reservation.id).correlate(Reservation).scalar_subquery()
+    return session.execute(select(Reservation, User, MealMenu, Payment, Food.name)
+        .join(User, User.id == Reservation.user_id).join(MealMenu, MealMenu.id == Reservation.menu_id)
+        .join(Food, Food.id == MealMenu.food_id).outerjoin(Payment, Payment.id == latest)
+        .where(MealMenu.meal_date == day).order_by(Reservation.id).offset(offset).limit(limit)).all()

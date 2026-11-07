@@ -31,6 +31,35 @@ def plain_text(value):
     )
 
 
+def receipt_attachment(message, limit):
+    """Normalize documented PhotoSize[] and Document updates, including Bale Web."""
+    if message.get('photo'):
+        photos = message['photo']
+        if not isinstance(photos, list) or not all(isinstance(p, dict) for p in photos):
+            raise DomainError('قالب تصویر معتبر نیست؛ دوباره عکس را ارسال کنید.')
+        item = max(photos, key=lambda p: p.get('width', 0) * p.get('height', 0))
+        kind = 'photo'
+    else:
+        item, kind = message.get('document'), 'document'
+        if not isinstance(item, dict) or message.get('animation'):
+            raise DomainError('فقط تصویر JPG یا PNG، به صورت عکس یا فایل، پذیرفته می‌شود.')
+        mime = item.get('mime_type', '')
+        name = item.get('file_name', '')
+        if mime not in {'', 'image/jpeg', 'image/png', 'application/octet-stream'} or (
+            mime in {'', 'application/octet-stream'} and not str(name).lower().endswith(('.jpg', '.jpeg', '.png'))
+        ):
+            raise DomainError('فایل پشتیبانی نمی‌شود؛ تصویر JPG یا PNG ارسال کنید.')
+    file_id = item.get('file_id')
+    if not isinstance(file_id, str) or not 1 <= len(file_id) <= 512:
+        raise DomainError('شناسه فایل بله معتبر نیست؛ فایل را دوباره ارسال کنید.')
+    size = item.get('file_size')
+    if size is not None and (type(size) is not int or not 0 <= size <= limit):
+        raise DomainError('حجم تصویر رسید باید حداکثر ۵ مگابایت باشد.')
+    return {'file_id': file_id, 'kind': kind, 'file_size': size,
+            'file_name': str(item.get('file_name', ''))[:255] or None,
+            'mime_type': str(item.get('mime_type', ''))[:80] or None}
+
+
 class BaleClient:
     METHODS = frozenset(
         {
@@ -40,6 +69,7 @@ class BaleClient:
             "getWebhookInfo",
             "sendMessage",
             "sendPhoto",
+            "sendDocument",
             "getFile",
             "answerCallbackQuery",
             "editMessageText",
@@ -73,7 +103,13 @@ class BaleClient:
             if key in payload:
                 payload[key] = plain_text(payload[key])
         try:
-            response = await self.http.post(self._base + method, json=payload)
+            if method == 'sendDocument' and '_csv_text' in payload:
+                content = payload.pop('_csv_text').encode('utf-8-sig')
+                name = payload.pop('_csv_name')
+                response = await self.http.post(self._base + method, data=payload,
+                    files={'document':(name,content,'text/csv')})
+            else:
+                response = await self.http.post(self._base + method, json=payload)
             body = response.json()
             if not isinstance(body, dict):
                 raise TypeError

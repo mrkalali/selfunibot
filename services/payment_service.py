@@ -4,11 +4,11 @@ from datetime import timedelta
 from sqlalchemy import or_, select
 
 from database import enqueue, get_setting
-from models import MealMenu, Payment, PaymentCard, Reservation, User, utcnow
+from models import MealMenu, Payment, PaymentCard, Receipt, Reservation, User, utcnow
 from models import PaymentStatus as PS
 from models import ReservationStatus as RS
 from permissions import DomainError, Permission, audit, require, require_registered
-from services.common import DIGITS, clean, deadline
+from services.common import DIGITS, clean, deadline, number, parse_date, today
 from services.reservation_service import duplicate_active, expire_holds, owned
 
 
@@ -62,16 +62,37 @@ def eligible_payment(session, user, payment_id, now=None):
 
 
 def submit_receipt(
-    session, config, user, payment_id, file_id, digest, tracking=None, now=None
+    session, config, user, payment_id, file_id, digest, tracking=None, now=None,
+    *, kind='photo', file_name=None, mime_type=None, file_size=None,
+    paid_amount=None, paid_on=None, description=None,
 ):
     now = now or utcnow()
     payment, reservation = eligible_payment(session, user, payment_id, now)
-    if not re.fullmatch(r"[a-f0-9]{64}", digest) or not 1 <= len(file_id) <= 512:
+    if kind not in {'photo', 'document', 'text'}:
+        raise DomainError('نوع رسید معتبر نیست.')
+    if kind != 'text' and (not re.fullmatch(r"[a-f0-9]{64}", digest or '') or not 1 <= len(file_id or '') <= 512):
         raise DomainError("اطلاعات تصویر معتبر نیست.")
     if tracking:
         tracking = tracking.translate(DIGITS).strip()
         if not re.fullmatch(r"[A-Za-z0-9-]{3,64}", tracking):
             raise DomainError("شماره پیگیری باید ۳ تا ۶۴ رقم یا حرف لاتین باشد.")
+    if kind == 'text':
+        if not tracking or file_id or digest:
+            raise DomainError('شماره پیگیری رسید متنی الزامی است.')
+        paid_amount = number(paid_amount, 1)
+        paid_on = parse_date(paid_on)
+        if paid_on > today(now):
+            raise DomainError('تاریخ پرداخت نمی‌تواند در آینده باشد.')
+        if session.scalar(select(Payment.id).where(Payment.user_id == user.id,
+                Payment.tracking_number == tracking, Payment.status.in_([PS.SUBMITTED, PS.APPROVED]))):
+            raise DomainError('این شماره پیگیری قبلاً برای شما ثبت شده است؛ وضعیت پرداخت قبلی را بررسی کنید.')
+    if file_size is not None and (type(file_size) is not int or not 0 <= file_size <= config.receipt_max_bytes):
+        raise DomainError('حجم فایل معتبر نیست.')
+    session.add(Receipt(payment_id=payment.id, kind=kind,
+        file_name=clean(file_name, 255) if file_name else None,
+        mime_type=clean(mime_type, 80) if mime_type else None, file_size=file_size,
+        paid_amount=paid_amount, paid_on=paid_on,
+        description=clean(description, 800) if description else None))
     payment.receipt_file_id, payment.receipt_hash = file_id, digest
     payment.tracking_number, payment.submitted_at, payment.status = (
         tracking,

@@ -382,7 +382,7 @@ def test_schema_v2_upgrade_preserves_data_and_backs_up(env):
         s.get(Setting, 'schema_version').value = 2
     env.db.initialize()
     with env.db.transaction() as s:
-        assert s.get(Setting, 'schema_version').value == 3
+        assert s.get(Setting, 'schema_version').value == 4
         assert s.scalar(select(func.count()).select_from(User)) == 6
     assert list((Path(env.db.engine.url.database).parent/'backups').glob('*.db'))
 

@@ -20,7 +20,8 @@ READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'min
     'rv', 'foods', 'menus', 'weekedit', 'week', 'mday', 'menuedit', 'pay', 'queue',
     'review', 'cards', 'mypayments', 'history', 'refunds', 'tickets', 'ticket',
     'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers',
-    'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery'})
+    'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery',
+    'filelist', 'storage', 'reportdates', 'foodreport', 'reservationreport'})
 
 
 def cleanup_candidate(event):

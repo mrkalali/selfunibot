@@ -11,11 +11,11 @@ from datetime import timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from bale_api import BaleClient, BaleError
+from bale_api import BaleClient, BaleError, receipt_attachment
 from config import Config
 from database import Database, put_setting
 from handlers import Context, dispatch
-from models import Conversation, Navigation, ProcessedCallback, Outbox, Setting, User, utcnow
+from models import Conversation, Navigation, ProcessedCallback, Outbox, Payment, Setting, User, utcnow
 from permissions import DomainError, allowed
 from services.payment_service import eligible_payment
 from services.reservation_service import expire_holds
@@ -100,7 +100,7 @@ class Application:
         image = None
         input_error = None
         callback_feedback = None
-        if event and not event["callback_id"] and event["message"].get("photo"):
+        if event and not event["callback_id"] and any(event["message"].get(k) for k in ('photo', 'document')):
             try:
                 with self.db.transaction() as s:
                     user = identify(s, event["sender_id"], event["chat_id"])
@@ -114,16 +114,10 @@ class Application:
                             "ابتدا پرداخت را از «رزروهای من» انتخاب کنید."
                         )
                     eligible_payment(s, user, state.data["payment_id"])
-                photos = event["message"]["photo"]
-                photo = max(
-                    photos, key=lambda p: p.get("width", 0) * p.get("height", 0)
-                )
-                file_id = photo["file_id"]
-                if not isinstance(file_id, str) or len(file_id) > 512:
-                    raise DomainError("تصویر معتبر نیست.")
-                digest = await self.api.receipt(file_id, self.config.receipt_max_bytes)
+                attachment = receipt_attachment(event['message'], self.config.receipt_max_bytes)
+                digest = await self.api.receipt(attachment['file_id'], self.config.receipt_max_bytes)
                 image = {
-                    "file_id": file_id,
+                    **attachment,
                     "hash": digest,
                     "tracking": event["message"].get("caption"),
                 }
@@ -253,7 +247,13 @@ class Application:
                             row.failed = True
                             continue
                 row_id, method, payload, actor_id = row.id, row.method, dict(row.payload), row.actor_id
-                if method in {'sendMessage', 'sendPhoto'}:
+                receipt_id = payload.pop('_receipt_payment_id', None)
+                if receipt_id:
+                    payment = s.get(Payment, receipt_id)
+                    if not payment or not payment.receipt_file_id or payment.receipt_file_id != payload.get('photo', payload.get('document')):
+                        row.failed = True
+                        continue
+                if method in {'sendMessage', 'sendPhoto', 'sendDocument'}:
                     # Even a timed-out send may have reached Bale below the UI.
                     recipient = s.scalar(select(User).where(User.chat_id == payload.get('chat_id')))
                     if recipient:
