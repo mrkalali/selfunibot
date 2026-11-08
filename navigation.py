@@ -107,6 +107,20 @@ def check_access(ctx, view):
 
 def resolve(ctx, data):
     """Only buttons actually issued for this user and this message are executable."""
+    if data.startswith('notice:'):
+        from services.common import number
+        job = ctx.session.get(Outbox,number(data.split(':')[1],1))
+        if (not job or job.method!='sendMessage' or not job.sent_at or job.failed
+            or job.payload.get('chat_id')!=ctx.user.chat_id or not ctx.can_edit
+            or job.payload.get('_delivered_message_id')!=ctx.message_id):
+            raise DomainError(STALE)
+        if job.ticket_id:
+            from services.ticket_service import accessible
+            accessible(ctx.session,ctx.config,ctx.user,job.ticket_id)
+        action = job.payload.get('_open')
+        if not action or action.split(':')[0] not in {'ticket','rv','mine','home'}:
+            raise DomainError(STALE)
+        return action
     row = get(ctx)
     if row.updated_at + TTL <= utcnow():
         raise DomainError(STALE)

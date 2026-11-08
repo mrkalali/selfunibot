@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import re
 from sqlalchemy import and_, func, or_, select
 
 from database import get_setting
@@ -8,7 +9,7 @@ from models import Conversation, Food, MealMenu, Outbox, Payment, PaymentCard, R
 from models import PaymentStatus as PS
 from permissions import DomainError, Permission, require
 from services import payment_service as service
-from services.common import clean, fmt, label, money, number, parse_date
+from services.common import DIGITS, clean, fmt, label, money, number, parse_date, today
 from states import FORMS, Field, Form, clear, current, start
 
 
@@ -94,6 +95,8 @@ def receive_image(ctx, image):
         raise DomainError(
             "ابتدا از «رزروهای من»، پرداخت و سپس ارسال رسید را انتخاب کنید."
         )
+    caption = image.get('description') or image.get('tracking') or ''
+    tracking = caption.translate(DIGITS).strip()
     p = service.submit_receipt(
         ctx.session,
         ctx.config,
@@ -101,9 +104,10 @@ def receive_image(ctx, image):
         row.data["payment_id"],
         image["file_id"],
         image["hash"],
-        image.get("tracking"),
+        tracking if re.fullmatch(r'[A-Za-z0-9-]{3,64}', tracking) else None,
         **{k: image.get(k) for k in ('file_name', 'mime_type', 'file_size')},
         kind=image.get('kind', 'photo'),
+        description=caption[:800] or None,
     )
     clear(ctx)
     ctx.respond(
@@ -113,18 +117,22 @@ def receive_image(ctx, image):
 
 
 def receive_text(ctx, data):
+    pending, _ = service.eligible_payment(ctx.session, ctx.user, data['payment_id'])
     p = service.submit_receipt(ctx.session, ctx.config, ctx.user, data['payment_id'],
-        None, None, data['tracking'], kind='text', paid_amount=data['amount'],
-        paid_on=data['paid_on'], description=None if data['description'] == '-' else data['description'])
-    ctx.respond(f'✅ رسید متنی پرداخت {p.id} در صف بررسی مدیر مالی ثبت شد.', keyboard(back=f'rv:{p.reservation_id}'))
+        None, None, kind='text', paid_amount=pending.expected_amount,
+        paid_on=data['paid_on'], description='اعلام پرداخت توسط کاربر؛ تأیید بانکی نشده است.')
+    ctx.respond(f'✅ اعلام پرداخت {p.id} ثبت شد؛ تا بررسی حساب بانکی توسط مدیر مالی تأیید نمی‌شود.', keyboard(back=f'rv:{p.reservation_id}'))
 
 
-FORMS['text_receipt'] = Form('📝 رسید متنی؛ تأیید نهایی با مدیر مالی است', (
-    Field('tracking', 'شماره پیگیری / مرجع پرداخت (۳ تا ۶۴ رقم یا حرف لاتین)', lambda v,c: clean(v,64,3)),
-    Field('amount', 'مبلغ پرداخت به ریال', lambda v,c: number(v,1)),
-    Field('paid_on', 'تاریخ پرداخت؛ شمسی مانند ۱۴۰۵/۰۸/۱۲', lambda v,c: parse_date(v).isoformat()),
-    Field('description', 'توضیح اختیاری؛ برای رد کردن «-» بفرستید', lambda v,c: clean(v,800)),
-), receive_text)
+def declaration_preview(ctx, data):
+    p, _ = service.eligible_payment(ctx.session, ctx.user, data['payment_id'])
+    card = SimpleNamespace(**p.card_snapshot) if p.card_snapshot else ctx.session.get(PaymentCard,p.card_id)
+    return f'مبلغ: {money(p.expected_amount)}\nکارت: {card.number}\n{card.holder} — {card.bank}\nاین اعلام شماست؛ رسید تأییدشدهٔ بانک نیست.'
+
+
+FORMS['text_receipt'] = Form('📝 اعلام پرداخت بدون تصویر', (
+    Field('paid_on', '📅 تاریخ پرداخت را انتخاب کنید', lambda v,c: parse_date(v).isoformat(), kind='date', past_only=True),
+), receive_text, preview=declaration_preview)
 
 
 def show_review(ctx, payment_id):
@@ -179,6 +187,7 @@ def show_review(ctx, payment_id):
         buttons.append(("بازپرداخت انجام شد", f"refund:{p.id}"))
     if receipt and receipt.kind == 'text':
         content += f'\nرسید متنی | مبلغ اظهارشده: {money(receipt.paid_amount)}\nتاریخ پرداخت: {fmt(receipt.paid_on, ctx.config.tz)}\n{receipt.description or ""}'
+        content += '\n⚠️ اعلام کاربر است، نه تأیید بانک. فقط پس از تطبیق مستقل تأیید کنید؛ در صورت نامشخص بودن، در صف بررسی بماند.'
     if receipt and receipt.deleted_at:
         content += f'\nپیوست/توضیحات رسید در {fmt(receipt.deleted_at, ctx.config.tz)} حذف شده؛ سابقه مالی محفوظ است.'
     elif p.receipt_file_id:
@@ -200,7 +209,7 @@ def handle(ctx, action, text):
         ctx.respond(
             card_text(card, p.expected_amount)
             + f"\nمهلت ارسال: {fmt(r.hold_expires_at, ctx.config.tz)}",
-            keyboard([("📷 رسید تصویری", f"upload:{p.id}"), ('📝 رسید متنی', f'textreceipt:{p.id}')], f"rv:{r.id}"),
+            keyboard([("📷 ارسال تصویر رسید", f"upload:{p.id}"), ('📝 ثبت پرداخت بدون تصویر', f'textreceipt:{p.id}')], f"rv:{r.id}"),
         )
     elif parts[0] == "upload":
         p, r = service.eligible_payment(ctx.session, ctx.user, number(parts[1], 1))
@@ -215,12 +224,12 @@ def handle(ctx, action, text):
         )
         ctx.respond(
             card_text(SimpleNamespace(**p.card_snapshot) if p.card_snapshot else ctx.session.get(PaymentCard, p.card_id), p.expected_amount)
-            + "\n\nاکنون رسید را به صورت عکس یا فایل تصویری JPG یا PNG (حداکثر ۵ مگابایت) بفرستید. شماره پیگیری اختیاری را در توضیح عکس بنویسید.",
+            + "\n\nتصویر رسید را از گالری یا به صورت فایل بفرستید (حداکثر ۵ مگابایت). JPG، PNG و WEBP پذیرفته می‌شود؛ سایر فرمت‌ها در صورت پشتیبانی بررسی می‌شوند. توضیح و شماره پیگیری اختیاری است.",
             keyboard([("❌ انصراف", "cancel")], f"rv:{r.id}"),
         )
     elif parts[0] == 'textreceipt':
         p, r = service.eligible_payment(ctx.session, ctx.user, number(parts[1], 1))
-        start(ctx, 'text_receipt', {'payment_id':p.id})
+        start(ctx, 'text_receipt', {'payment_id':p.id, 'paid_on':today().isoformat()}, ready=True)
     elif parts[0] == "queue":
         offset = number(parts[1])
         rows = service.review_queue(ctx.session, ctx.config, ctx.user, offset, 11)

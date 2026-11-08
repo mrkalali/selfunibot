@@ -43,12 +43,8 @@ def receipt_attachment(message, limit):
         item, kind = message.get('document'), 'document'
         if not isinstance(item, dict) or message.get('animation'):
             raise DomainError('فقط تصویر JPG یا PNG، به صورت عکس یا فایل، پذیرفته می‌شود.')
-        mime = item.get('mime_type', '')
-        name = item.get('file_name', '')
-        if mime not in {'', 'image/jpeg', 'image/png', 'application/octet-stream'} or (
-            mime in {'', 'application/octet-stream'} and not str(name).lower().endswith(('.jpg', '.jpeg', '.png'))
-        ):
-            raise DomainError('فایل پشتیبانی نمی‌شود؛ تصویر JPG یا PNG ارسال کنید.')
+        # Client filenames/MIME are hints only. The bounded download is decoded
+        # below before accepting any file, including mislabeled Web attachments.
     file_id = item.get('file_id')
     if not isinstance(file_id, str) or not 1 <= len(file_id) <= 512:
         raise DomainError('شناسه فایل بله معتبر نیست؛ فایل را دوباره ارسال کنید.')
@@ -160,11 +156,15 @@ class BaleClient:
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 with Image.open(BytesIO(data)) as img:
                     if (
-                        img.format not in {"JPEG", "PNG"}
+                        img.format not in {"JPEG", "PNG", "WEBP", "BMP", "TIFF", "GIF", "AVIF", "HEIF", "HEIC"}
                         or img.width * img.height > 20_000_000
+                        or getattr(img, 'n_frames', 1) != 1
                     ):
                         raise ValueError
                     img.verify()
+                # verify() alone does not decode pixel data for every format.
+                with Image.open(BytesIO(data)) as img:
+                    img.load()
         except (
             UnidentifiedImageError,
             OSError,
@@ -174,6 +174,6 @@ class BaleClient:
             Image.DecompressionBombError,
         ):
             raise DomainError(
-                "یک تصویر معتبر JPG یا PNG با حداکثر ۲۰ میلیون پیکسل ارسال کنید."
+                "تصویر خراب یا پشتیبانی‌نشده است؛ JPG، PNG یا WEBP تک‌تصویری (حداکثر ۲۰ میلیون پیکسل) بفرستید."
             ) from None
         return hashlib.sha256(data).hexdigest()

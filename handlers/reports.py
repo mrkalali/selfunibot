@@ -110,8 +110,8 @@ def export(ctx, day):
 
 for kind in ('food','reservations'):
     FORMS[f'report_{kind}'] = Form('تاریخ گزارش',
-        (Field('day','تاریخ شمسی یا میلادی',lambda v,c:parse_date(v).isoformat()),),
-        lambda c,d: food(c,parse_date(d['day'])) if d['kind']=='food' else reservations(c,parse_date(d['day'])), permission(kind))
+        (Field('day','📅 انتخاب تاریخ',lambda v,c:parse_date(v).isoformat(),kind='date'),),
+        lambda c,d: food(c,parse_date(d['day'])) if d['kind']=='food' else reservations(c,parse_date(d['day'])), permission(kind), confirm=False)
 
 
 def handle(ctx, action, text):

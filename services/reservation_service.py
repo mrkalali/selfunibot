@@ -105,7 +105,7 @@ def save_menu(
         raise DomainError("ظرفیت نمی‌تواند کمتر از تعداد رزروهای فعال باشد.")
     if menu_id and menu.active != active:
         for uid in session.scalars(select(Reservation.user_id).where(Reservation.menu_id==menu_id, Reservation.status.in_(ACTIVE)).distinct()):
-            enqueue(session,session.get(User,uid).chat_id,f'وضعیت پذیرش رزرو جدید برای منوی {menu_id} تغییر کرد. رزرو موجود شما حفظ شده است؛ در صورت تغییر برنامه، سلف از تیکت اطلاع‌رسانی می‌کند.')
+            enqueue(session,session.get(User,uid).chat_id,f'وضعیت پذیرش رزرو جدید برای منوی {menu_id} تغییر کرد. رزرو موجود شما حفظ شده است؛ در صورت تغییر برنامه، سلف از تیکت اطلاع‌رسانی می‌کند.',open_action='mine:0')
     duplicate = session.scalar(
         select(MealMenu.id).where(
             MealMenu.food_id == food_id,
@@ -212,6 +212,7 @@ def expire_holds(session, now=None):
             session,
             user.chat_id,
             f"مهلت نگهداری ظرفیت رزرو {row.id} پایان یافت. اگر وجهی واریز کرده‌اید، تیکت مالی ثبت کنید.",
+            open_action=f'rv:{row.id}', dedupe=f'expiry:{row.id}',
         )
     session.flush()
     return len(rows)
@@ -314,6 +315,7 @@ def cancel(session, config, actor, reservation_id, *, administrative=False, now=
         session,
         session.get(User, row.user_id).chat_id,
         f"رزرو {row.id} لغو شد. بازپرداخت خودکار نیست؛ واریزهای انجام‌شده با واحد مالی پیگیری می‌شوند.",
+        open_action=f'rv:{row.id}', dedupe=f'cancel:{row.id}',
     )
 
 
@@ -346,6 +348,7 @@ def collect(session, config, actor, reservation_id, *, staff=False, now=None):
         session,
         session.get(User, row.user_id).chat_id,
         f"✅ {'تأیید مسئول تحویل' if staff else 'اعلام دریافت شما'} برای رزرو {row.id} ثبت شد.",
+        open_action=f'rv:{row.id}', dedupe=f'collect:{row.id}:{staff}',
     )
     return row
 

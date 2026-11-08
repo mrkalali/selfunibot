@@ -106,7 +106,7 @@ class Chat:
                 field = fields_for(FORMS[state.flow], Context(s,self.env.cfg,user))[state.data["step"]]
                 assert field.key == key
                 data = dict(state.data)
-            if field.choices:
+            if field.choices or field.kind=='date':
                 self.send(sender, action=f"fv:{data['nonce']}:{data['step']}:{value}")
             else:
                 self.send(sender, text=str(value))
@@ -287,6 +287,8 @@ def test_outbox_retry_edit_fallback_and_permission_recheck(env):
         row = s.scalar(select(Outbox))
         assert row.attempts == 1 and row.sent_at is None and not row.failed
         row.available_at = utcnow() - timedelta(seconds=1)
+        from database import put_setting
+        put_setting(s, 'bale_delivery_after', 0)
     api.fail = None
     asyncio.run(app.deliver())
     with env.db.transaction() as s:

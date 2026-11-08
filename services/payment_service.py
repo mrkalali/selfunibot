@@ -77,13 +77,13 @@ def submit_receipt(
         if not re.fullmatch(r"[A-Za-z0-9-]{3,64}", tracking):
             raise DomainError("شماره پیگیری باید ۳ تا ۶۴ رقم یا حرف لاتین باشد.")
     if kind == 'text':
-        if not tracking or file_id or digest:
-            raise DomainError('شماره پیگیری رسید متنی الزامی است.')
+        if file_id or digest:
+            raise DomainError('اطلاعات اعلام پرداخت بدون تصویر معتبر نیست.')
         paid_amount = number(paid_amount, 1)
         paid_on = parse_date(paid_on)
         if paid_on > today(now):
             raise DomainError('تاریخ پرداخت نمی‌تواند در آینده باشد.')
-        if session.scalar(select(Payment.id).where(Payment.user_id == user.id,
+        if tracking and session.scalar(select(Payment.id).where(Payment.user_id == user.id,
                 Payment.tracking_number == tracking, Payment.status.in_([PS.SUBMITTED, PS.APPROVED]))):
             raise DomainError('این شماره پیگیری قبلاً برای شما ثبت شده است؛ وضعیت پرداخت قبلی را بررسی کنید.')
     if file_size is not None and (type(file_size) is not int or not 0 <= file_size <= config.receipt_max_bytes):
@@ -246,6 +246,8 @@ def review(
         session,
         session.get(User, payment.user_id).chat_id,
         f"پرداخت {payment.id}: {message}",
+        open_action=f'rv:{payment.reservation_id}',
+        dedupe=f'payment:{payment.id}:{payment.status}',
     )
     return payment
 
@@ -261,4 +263,5 @@ def mark_refunded(session, config, actor, payment_id):
         session,
         session.get(User, payment.user_id).chat_id,
         f"مدیر مالی انجام بازپرداخت پرداخت {payment.id} را ثبت کرد؛ در صورت مغایرت تیکت مالی ثبت کنید.",
+        open_action=f'rv:{payment.reservation_id}', dedupe=f'refund:{payment.id}',
     )

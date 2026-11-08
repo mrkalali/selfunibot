@@ -194,6 +194,9 @@ def test_mobile_and_web_receipt_full_download_submission(env,kind):
 ])
 def test_unsupported_web_upload_preserves_state(env,attachment):
     ui,pid=upload_ui(env);ui.send(action=f'upload:{pid}')
+    async def reject(*args):
+        raise DomainError('محتوای فایل تصویر معتبر نیست.')
+    ui.api.receipt=reject
     ui.send(document=attachment)
     assert ui.state().flow=='receipt'
     with env.db.transaction() as s:
@@ -216,18 +219,17 @@ def test_receipt_network_failure_retry_and_duplicate_update(env):
 
 def test_text_receipt_complete_ui_and_validation(env):
     ui,pid=upload_ui(env);ui.send(action=f'textreceipt:{pid}')
-    for value in ('ABC123','۱۰۰۰۰۰',date_label(today()).split()[-1],'-'): ui.send(value)
     ui.confirm()
-    assert 'رسید متنی' in ui.text() and ui.state() is None
+    assert 'اعلام پرداخت' in ui.text() and ui.state() is None
     with env.db.transaction() as s:
         p=s.get(Payment,pid);r=s.get(Receipt,pid)
         assert p.status==PS.SUBMITTED and not p.receipt_file_id
         assert r.kind=='text' and r.paid_amount==100000 and r.paid_on==today()
-        assert p.tracking_number=='ABC123'
+        assert p.tracking_number is None
     ui.send(action='home')
     assert 'خوش آمدید' in ui.text()
     ui.sender=102;ui.send('/start');ui.send(action='admin');ui.send(action='financial');ui.send(action='queue:0');ui.send(action=f'review:{pid}')
-    assert 'رسید متنی' in ui.text() and 'ABC123' in ui.text() and '100,000' in ui.text()
+    assert 'رسید متنی' in ui.text() and 'تأیید بانک' in ui.text() and '100,000' in ui.text()
     ui.send(action=f'pa:{pid}');ui.confirm()
     with env.db.transaction() as s: assert s.get(Payment,pid).status==PS.APPROVED
 
@@ -245,7 +247,9 @@ def test_file_filters_bulk_select_confirm_stale_callback(env):
     ids=old_receipts(env)
     ui=UI(env,102);ui.send('/start');ui.send(action='admin');ui.send(action='files')
     ui.send(action='filefilter')
-    for value in ('-','-','-'): ui.send(value)
+    for _ in range(2):
+        ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':-')))
+    ui.send('-')
     for value in ('APPROVED','photo'):
         choice=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':'+value))
         ui.send(action=choice)
@@ -266,7 +270,7 @@ def test_file_filters_bulk_select_confirm_stale_callback(env):
 def test_database_two_confirmations_ui(env):
     with env.db.transaction() as s: age_menu(s,env);free_reservation(s,env,1000)
     ui=UI(env,101);ui.send('/start');ui.send(action='admin');ui.send(action='storage');ui.send(action='cleanupbefore')
-    ui.send(today().isoformat());ui.confirm()
+    ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':'+today().isoformat())));ui.confirm()
     assert 'مرحلهٔ دوم' in ui.text() and 'حذف دائمی: 1' in ui.text()
     with env.db.transaction() as s: assert s.get(Reservation,1000)
     ui.confirm()

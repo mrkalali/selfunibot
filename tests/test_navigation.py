@@ -8,6 +8,7 @@ from sqlalchemy import select, func
 import navigation
 from bale_api import BaleError
 from conftest import actor
+from database import put_setting
 from handlers import Context
 from main import Application
 from models import Conversation, Navigation, Outbox, Payment, Reservation, RoleName, User, utcnow
@@ -351,6 +352,7 @@ def test_superseded_pending_pages_and_bounded_retries(env):
         row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
         row.attempts = 11
         row.available_at = utcnow()-timedelta(seconds=1)
+        put_setting(s, 'bale_delivery_after', 0)
     asyncio.run(ui.app.deliver())
     with env.db.transaction() as s:
         assert s.scalar(select(Outbox).order_by(Outbox.id.desc())).failed
@@ -495,6 +497,8 @@ def test_failed_command_delete_not_retried_during_send_rate_limit(env):
         row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
         row.available_at = utcnow()-timedelta(seconds=1)
     api.fail = None
+    with env.db.transaction() as s:
+        put_setting(s, 'bale_delivery_after', 0)
     asyncio.run(ui.app.deliver())
     assert sum(m == 'deleteMessage' for m, _ in api.calls) == 1
     assert ui.view().message_id == 500
@@ -525,7 +529,6 @@ def test_irrelevant_text_all_roles_cleaned_without_duplicate_menus(env, sender):
 
 
 @pytest.mark.parametrize('flow,inputs,expected', [
-    ('menu_new', ['۱۴۰۵/۰۸/۱۴'], {'day': '2026-11-05'}),
     ('food', ['غذای نمونه', '۱۲۳۰۰۰'], {'name': 'غذای نمونه', 'price_1': 123000}),
     ('card', ['۶۰۳۷۹۹۱۲۳۴۵۶۷۸۹۳'], {'number': '6037991234567893'}),
     ('register', ['محمد'], {'first_name': 'محمد'}),
@@ -690,6 +693,8 @@ def test_start_send_failure_preserves_start_and_old_menu(env, failure):
     assert ui.view().message_id == old_id
     assert not any(m == 'deleteMessage' for m, _ in api.calls[before:])
     api.send_error = None
+    with env.db.transaction() as s:
+        put_setting(s, 'bale_delivery_after', 0)
     ui.send('/start')
     assert api.active() == [ui.view().message_id]
     assert ui.view().message_id != old_id
@@ -715,6 +720,7 @@ def test_batched_starts_wait_for_successful_menu_before_any_cleanup(env):
     assert {1, 2, 3} <= set(api.messages)
     api.send_error = None
     with env.db.transaction() as s:
+        put_setting(s, 'bale_delivery_after', 0)
         row = s.scalar(select(Outbox).order_by(Outbox.id.desc()))
         row.available_at = utcnow()-timedelta(seconds=1)
     asyncio.run(ui.app.deliver())

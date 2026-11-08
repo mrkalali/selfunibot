@@ -119,7 +119,7 @@ class Application:
                 image = {
                     **attachment,
                     "hash": digest,
-                    "tracking": event["message"].get("caption"),
+                    "description": event["message"].get("caption"),
                 }
             except DomainError as error:
                 input_error = str(error)
@@ -201,6 +201,9 @@ class Application:
     async def _deliver(self, limit):
         for _ in range(limit):
             with self.db.transaction() as s:
+                cooldown = s.get(Setting,'bale_delivery_after')
+                if cooldown and cooldown.value > utcnow().timestamp():
+                    return
                 row = s.scalar(
                     select(Outbox)
                     .where(
@@ -247,6 +250,20 @@ class Application:
                             row.failed = True
                             continue
                 row_id, method, payload, actor_id = row.id, row.method, dict(row.payload), row.actor_id
+                notification = method=='sendMessage' and bool(payload.get('_open'))
+                if notification:
+                    recipient = s.scalar(select(User).where(User.chat_id==payload['chat_id']))
+                    from services.admin_service import announcement_recipient
+                    if (not recipient or recipient.blocked or
+                        (payload.get('_group') and not announcement_recipient(s,self.config,recipient,payload['_group']))):
+                        row.failed=True
+                        continue
+                    if payload.get('_sending_notice'):
+                        row.failed=True
+                        log.warning('notification_delivery_unknown outbox=%s',row.id)
+                        continue
+                    row.payload = {**row.payload,'_sending_notice':True}
+                    payload = {k:v for k,v in payload.items() if not k.startswith('_')}
                 receipt_id = payload.pop('_receipt_payment_id', None)
                 if receipt_id:
                     payment = s.get(Payment, receipt_id)
@@ -269,7 +286,11 @@ class Application:
                         with self.db.transaction() as s:
                             navigation.set_tail(s, actor_id, False)
                 else:
-                    await self.api.call(method, **payload)
+                    result = await self.api.call(method, **payload)
+                    if notification:
+                        if not isinstance(result,dict) or type(result.get('message_id')) is not int:
+                            raise BaleError(ambiguous=True)
+                        message_id=result['message_id']
             except BaleError as exc:
                 error = exc
             with self.db.transaction() as s:
@@ -277,9 +298,15 @@ class Application:
                 row.attempts += 1
                 if error is None:
                     row.sent_at = utcnow()
+                    if notification:
+                        row.payload={**row.payload,'_delivered_message_id':message_id,'_sending_notice':False}
                     if method == 'navigation':
                         s.get(Navigation, actor_id).message_id = message_id
                 else:
+                    if notification:
+                        unknown = error.ambiguous or error.code==0 or error.code>=500
+                        row.payload={**row.payload,'_sending_notice':unknown}
+                        error.ambiguous = unknown
                     row.failed = (
                         error.ambiguous or error.unsupported
                         or error.code in {400, 401, 403, 404, 405, 501} or row.attempts >= 12
@@ -293,6 +320,8 @@ class Application:
                         error.code,
                         row.failed,
                     )
+                    if error.code==429:
+                        put_setting(s,'bale_delivery_after',row.available_at.timestamp())
             if error is None and method == 'navigation' and payload.get('_start_ids'):
                 await navigation.finish_start(self.api, self.db, row_id, actor_id, message_id)
             await asyncio.sleep(0.06)

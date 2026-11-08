@@ -1,7 +1,7 @@
 from sqlalchemy import select
 
 from database import enqueue
-from models import Role, RoleName, Ticket, TicketMessage, User, utcnow
+from models import AuditLog, Role, RoleName, Ticket, TicketMessage, User, utcnow
 from models import TicketStatus as TS
 from permissions import (
     ADMIN_ROLES,
@@ -39,6 +39,10 @@ def accessible(session, config, actor, ticket_id):
 def notify(session, config, ticket, actor):
     # Notification contains no private conversation text.
     recipients = {ticket.user_id}
+    session.flush()
+    last_message = session.scalar(select(TicketMessage.id).where(TicketMessage.ticket_id==ticket.id).order_by(TicketMessage.id.desc()).limit(1))
+    last_status = session.scalar(select(AuditLog.id).where(AuditLog.target==str(ticket.id),
+        AuditLog.action.in_(['ticket_closed','ticket_open','ticket_in_progress'])).order_by(AuditLog.id.desc()).limit(1))
     for user in session.scalars(
         select(User).where(User.chat_id.is_not(None), User.blocked.is_(False))
     ):
@@ -46,10 +50,14 @@ def notify(session, config, ticket, actor):
             recipients.add(user.id)
     for user_id in recipients - {actor.id}:
         user = session.get(User, user_id)
+        if user.blocked:
+            continue
         enqueue(
             session,
             user.chat_id,
-            f"تیکت {ticket.id} به‌روزرسانی شد؛ از بخش «تیکت‌ها» مشاهده کنید.",
+            f"🔔 پیام یا تغییر جدید در تیکت {ticket.id}\nبرای مشاهدهٔ مکاتبه، دکمهٔ زیر را بزنید.",
+            actor_id=user.id, ticket_id=ticket.id, open_action=f'ticket:{ticket.id}:0',
+            dedupe=f'ticket:{ticket.id}:{last_message}:{last_status}:{ticket.status}',
         )
 
 

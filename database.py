@@ -72,21 +72,34 @@ def put_setting(session, key, value):
 
 
 def enqueue(
-    session, chat_id, message, keyboard=None, *, actor_id=None, permission=None
+    session, chat_id, message, keyboard=None, *, actor_id=None, permission=None,
+    ticket_id=None, open_action=None, group=None, dedupe=None,
 ):
     if chat_id is None:
         return
+    if dedupe and session.scalar(select(Outbox.id).where(
+        Outbox.payload['_dedupe'].as_string()==dedupe,
+        Outbox.payload['chat_id'].as_integer()==chat_id).limit(1)):
+        return
     payload = {"chat_id": chat_id, "text": message}
+    if dedupe:
+        payload['_dedupe'] = dedupe
+    if group:
+        payload['_group'] = group
     if keyboard:
         payload["reply_markup"] = keyboard
-    session.add(
-        Outbox(
+    row = Outbox(
             method="sendMessage",
             payload=payload,
             actor_id=actor_id,
             permission=permission,
+            ticket_id=ticket_id,
         )
-    )
+    session.add(row)
+    if open_action:
+        session.flush()
+        row.payload = {**row.payload, '_open':open_action,
+            'reply_markup':{'inline_keyboard':[[{'text':'📩 مشاهده در ربات','callback_data':f'notice:{row.id}'}]]}}
 
 
 def seed(s, migrated):

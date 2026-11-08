@@ -186,8 +186,8 @@ def test_calendar_navigation_copy_and_cancel(env):
     chat.send(106,action='menunew')
     with env.db.transaction() as s:
         state=s.get(models.Conversation,env.ids['cafe']); nonce=state.data['nonce']
-    chat.send(106,action=f'fp:{nonce}:0:1')
-    with env.db.transaction() as s: assert s.get(models.Conversation,env.ids['cafe']).data['page']==1
+    chat.send(106,action=f'fp:{nonce}:0:week,1')
+    with env.db.transaction() as s: assert s.get(models.Conversation,env.ids['cafe']).data['date_week']==1
     chat.form(106,day='2026-11-10',food_id=str(env.food_id))
     chat.send(106,action=f'fb:{nonce}')
     with env.db.transaction() as s: assert s.get(models.Conversation,env.ids['cafe']).data['step']==1

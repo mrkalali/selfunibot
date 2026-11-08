@@ -290,7 +290,7 @@ FORMS["kitchen_date"] = Form(
     "گزارش آشپزخانه",
     (
         Field(
-            "day", "تاریخ گزارش؛ شمسی یا میلادی", lambda v, c: parse_date(v).isoformat()
+            "day", "📅 تاریخ گزارش", lambda v, c: parse_date(v).isoformat(), kind='date'
         ),
     ),
     lambda c, d: kitchen(c, parse_date(d["day"])),
@@ -301,8 +301,9 @@ FORMS["finance"] = Form(
     (
         Field(
             "day",
-            "یک تاریخ در دوره موردنظر؛ شمسی یا میلادی",
+            "📅 یک تاریخ در دورهٔ موردنظر",
             lambda v, c: parse_date(v).isoformat(),
+            kind='date',
         ),
         Field("period", "دوره گزارش", choices=("day", "month", "year")),
     ),
@@ -341,19 +342,7 @@ FORMS["broadcast"] = Form(
         Field(
             "group",
             "گروه مخاطب",
-            choices=(
-                "all",
-                "STUDENT",
-                "STAFF",
-                "FACULTY",
-                "OTHER",
-                "MALE",
-                "FEMALE",
-                "CHEF",
-                "CAFETERIA_MANAGER",
-                "FINANCIAL_MANAGER",
-                "SUPER_ADMIN",
-            ),
+            choices=lambda c: admin_service.announcement_groups(c.session),
         ),
         Field("body", "متن اطلاعیه", lambda v, c: clean(v, 2000)),
     ),
@@ -523,6 +512,7 @@ def handle(ctx, action, text):
         )
     elif parts[0] == "delivery":
         require(ctx.session, ctx.config, ctx.user, Permission.AUDIT)
+        ctx.guard = Permission.AUDIT
         pending = ctx.session.scalar(
             select(func.count())
             .select_from(Outbox)
@@ -532,7 +522,8 @@ def handle(ctx, action, text):
             select(func.count()).select_from(Outbox).where(Outbox.failed)
         )
         ctx.respond(
-            f"اعلان‌های منتظر ارسال: {pending}\nارسال‌های ناموفق نهایی: {failed}\nمخاطب مسدودکننده ربات ممکن است اعلان دریافت نکند.",
+            f"پیام‌های منتظر ارسال: {pending}\nارسال‌های متوقف‌شده، ناموفق یا نامشخص: {failed}\n"
+            "موفقیت ارسال یعنی پذیرش API بله؛ مشاهدهٔ پیام و اعلان گوشی قابل تأیید نیست. اعلان گوشی به تنظیمات بله و کاربر بستگی دارد.",
             keyboard(back="admin"),
         )
     else:

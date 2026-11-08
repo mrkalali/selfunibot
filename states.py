@@ -3,6 +3,7 @@
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
+import jdatetime
 
 from keyboards import keyboard
 from models import Conversation, utcnow
@@ -17,6 +18,8 @@ class Field:
     parser: object = None
     choices: tuple = ()
     kind: str = ''
+    optional: bool = False
+    past_only: bool = False
 
 
 @dataclass
@@ -26,6 +29,7 @@ class Form:
     submit: object
     permission: object = None
     preview: object = None
+    confirm: bool = True
 
 
 FORMS = {}
@@ -55,7 +59,7 @@ def current(ctx):
     return row
 
 
-def start(ctx, name, initial=None):
+def start(ctx, name, initial=None, *, ready=False):
     form = FORMS[name]
     if form.permission:
         require(ctx.session, ctx.config, ctx.user, form.permission)
@@ -69,7 +73,51 @@ def start(ctx, name, initial=None):
     ctx.session.add(row)
     ctx.session.flush()
     row.data = {**row.data, 'fields':[f.key for f in fields_for(form,ctx)]}
+    if ready:
+        row.data = {**row.data, 'step':len(fields_for(form,ctx))}
     prompt(ctx, row)
+
+
+def calendar(field, data):
+    from services.common import today, date_label, week_start
+    current_day = today()
+    prefix = f"fp:{data['nonce']}:{data['step']}:"
+    choose = f"fv:{data['nonce']}:{data['step']}:"
+    def permitted(day):
+        return not field.past_only or day <= current_day
+    def button(day, title=''):
+        return (title + date_label(day), choose+day.isoformat())
+    buttons = [button(current_day,'امروز: ')]
+    if field.past_only:
+        buttons.append(button(current_day-timedelta(days=1),'دیروز: '))
+    else:
+        buttons += [button(current_day+timedelta(days=i),title) for i,title in ((1,'فردا: '),(2,'پس‌فردا: '))]
+    month = data.get('date_month')
+    if month:
+        year, month_number = map(int, month.split('-'))
+        first = jdatetime.date(year,month_number,1)
+        next_month = jdatetime.date(year+(month_number==12),month_number%12+1,1)
+        length = (next_month.togregorian()-first.togregorian()).days
+        days = [first.togregorian()+timedelta(days=i) for i in range(length)]
+        month_names = ('فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند')
+        heading = f'{month_names[month_number-1]} {year}'
+        for delta,title in ((-1,'ماه قبل'),(1,'ماه بعد')):
+            index = year*12+month_number-1+delta
+            if 1 <= index//12 <= 3000:
+                buttons.append((title,prefix+f'month,{index//12},{index%12+1}'))
+        buttons.append(('نمایش هفته',prefix+'week,0'))
+    else:
+        page = data.get('date_week',0)
+        first = week_start(current_day)+timedelta(weeks=page)
+        days = [first+timedelta(days=i) for i in range(7)]
+        heading = 'هفتهٔ ' + date_label(first)
+        buttons += [('هفته قبل',prefix+f'week,{page-1}'),('هفته بعد',prefix+f'week,{page+1}')]
+        jalali = jdatetime.date.fromgregorian(date=first)
+        buttons.append(('🗓 انتخاب ماه',prefix+f'month,{jalali.year},{jalali.month}'))
+    buttons += [button(day) for day in days if permitted(day)]
+    if field.optional:
+        buttons.append(('بدون محدودیت تاریخ',choose+'-'))
+    return heading, buttons
 
 
 def prompt(ctx, row):
@@ -95,17 +143,14 @@ def prompt(ctx, row):
         choices = choice_map(field, ctx)
         page = data.get('page', 0)
         if field.kind == 'date':
-            from services.common import today, date_label
-            choices = {(today()+timedelta(days=i)).isoformat(): date_label(today()+timedelta(days=i)) for i in range(page*7, page*7+7)}
-            text += '\nامروز و روزهای آینده؛ تاریخ دیگر را می‌توانید شمسی بنویسید.'
-            buttons = [(v, f'fv:{nonce}:{step}:{k}') for k,v in choices.items()]
-            buttons += [('هفته بعد', f'fp:{nonce}:{step}:{page+1}')]
+            heading, buttons = calendar(field,data)
+            text += '\n' + heading + '\nتاریخ را با دکمه انتخاب کنید.'
         else:
             pairs = list(choices.items())
             buttons = [(v, f"fv:{nonce}:{step}:{k}") for k,v in pairs[page*10:page*10+10]]
             if len(pairs) > page*10+10:
                 buttons.append(('گزینه‌های بعد', f'fp:{nonce}:{step}:{page+1}'))
-        if page:
+        if page and field.kind != 'date':
             buttons.append(('گزینه‌های قبل', f'fp:{nonce}:{step}:{page-1}'))
     else:
         lines = [form.title, "اطلاعات را بررسی و تأیید کنید:"]
@@ -114,7 +159,7 @@ def prompt(ctx, row):
             display = choice_map(f, ctx).get(str(value), label(value))
             if f.kind == 'date':
                 from services.common import parse_date, date_label
-                display = date_label(parse_date(value))
+                display = date_label(parse_date(value)) if value else 'بدون محدودیت'
             if f.key == 'number':
                 display = 'XXXX-XXXX-XXXX-' + str(value)[-4:]
             lines.append(
@@ -126,8 +171,10 @@ def prompt(ctx, row):
             lines.append(form.preview(ctx, data['values']))
         text = "\n".join(lines)
         buttons.append(("تأیید", f"fo:{nonce}"))
+        if len(fields)==1 and fields[0].kind=='date':
+            buttons.append(('📅 انتخاب تاریخ دیگر',f'fb:{nonce}'))
     buttons.append(("❌ انصراف", "cancel"))
-    ctx.respond(text, keyboard(buttons))
+    ctx.respond(text, keyboard(buttons, columns=2 if step<len(fields) and fields[step].kind=='date' else 1))
 
 
 def handle(ctx, text, callback):
@@ -143,7 +190,20 @@ def handle(ctx, text, callback):
     nonce, step = data["nonce"], data["step"]
     if callback and callback.startswith(f'fp:{nonce}:{step}:'):
         from services.common import number
-        data['page'] = number(callback.rsplit(':',1)[1], 0, 52)
+        control = callback.rsplit(':',1)[1].split(',')
+        if step < len(fields) and fields[step].kind=='date':
+            if control[0]=='week' and len(control)==2 and control[1].lstrip('-').isdigit():
+                page = int(control[1])
+                if not -5200 <= page <= 5200:
+                    raise DomainError('بازهٔ تقویم معتبر نیست.')
+                data['date_week'],data['date_month'] = page,None
+            elif control[0]=='month' and len(control)==3:
+                year,month = number(control[1],1,3000),number(control[2],1,12)
+                data['date_month'] = f'{year}-{month}'
+            else:
+                raise DomainError('دکمهٔ تقویم معتبر نیست.')
+        else:
+            data['page'] = number(control[0], 0, 52)
         row.data = data
         prompt(ctx,row)
         return True
@@ -157,11 +217,17 @@ def handle(ctx, text, callback):
     elif step < len(fields):
         field = fields[step]
         choices = choice_map(field, ctx)
-        if choices or (field.kind == 'date' and callback):
+        if choices or field.kind == 'date':
             prefix = f"fv:{nonce}:{step}:"
             if not callback or not callback.startswith(prefix):
                 return False
             value = callback[len(prefix) :]
+            if field.kind == 'date':
+                from services.common import parse_date, today
+                if value == '-' and not field.optional:
+                    raise DomainError('انتخاب تاریخ الزامی است.')
+                if value != '-' and field.past_only and parse_date(value)>today():
+                    raise DomainError('تاریخ آینده برای پرداخت مجاز نیست.')
             if field.kind != 'date' and value not in choices:
                 raise DomainError("گزینه معتبر نیست.")
         else:
@@ -174,7 +240,13 @@ def handle(ctx, text, callback):
     else:
         return False
     data['page'] = 0
+    data.pop('date_month',None)
+    data.pop('date_week',None)
     row.data = data
     row.expires_at = utcnow() + timedelta(minutes=30)
+    if data['step']==len(fields) and not form.confirm:
+        clear(ctx)
+        form.submit(ctx,data['values'])
+        return True
     prompt(ctx, row)
     return True

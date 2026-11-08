@@ -85,20 +85,20 @@ def cleanup_done(ctx, data):
 
 
 optional_date = lambda v,c: None if v.strip() == '-' else parse_date(v).isoformat()
-date_field = lambda key,title: Field(key,title,lambda v,c:parse_date(v).isoformat())
+date_field = lambda key,title: Field(key,title,lambda v,c:parse_date(v).isoformat(),kind='date')
 FORMS['file_filter'] = Form('فیلتر رسیدها / فایل‌ها', (
-    Field('since','از تاریخ (شمسی)؛ «-» برای همه',optional_date),
-    Field('until','تا تاریخ (شامل این روز)؛ «-» برای همه',optional_date),
+    Field('since','از تاریخ',optional_date,kind='date',optional=True),
+    Field('until','تا تاریخ (شامل این روز)',optional_date,kind='date',optional=True),
     Field('user','شناسهٔ بلهٔ صاحب فایل؛ «-» برای همه',lambda v,c:None if v.strip()=='-' else number(v,1,2**52-1)),
     Field('status','وضعیت پرداخت',choices={'all':'همه', **{s.value:label(s) for s in PaymentStatus}}),
     Field('kind','نوع فایل / رسید',choices={'all':'همه','photo':'عکس','document':'فایل تصویری','text':'متنی'}),
 ), filter_done, Permission.PAYMENTS)
 FORMS['receipt_delete'] = Form('تأیید حذف دائمی پیوست / توضیحات رسید؛ برگشت‌پذیر نیست', (), receipt_delete_done, Permission.PAYMENTS)
 FORMS['cleanup_before'] = Form('مرحلهٔ اول: پاک‌سازی رزروهای پیش از تاریخ انتخابی', (
-    date_field('before','همهٔ رزروهای پایان‌یافته پیش از این تاریخ؛ شمسی یا میلادی'),
+    date_field('before','📅 رزروهای پایان‌یافته پیش از تاریخ انتخابی'),
 ), cleanup_preview, Permission.SETTINGS)
 FORMS['cleanup_range'] = Form('مرحلهٔ اول: پاک‌سازی رزروها در بازهٔ تاریخ', (
-    date_field('since','از تاریخ؛ شمسی یا میلادی'), date_field('until','تا تاریخ (شامل این روز)'),
+    date_field('since','📅 از تاریخ'), date_field('until','تا تاریخ (شامل این روز)'),
 ), cleanup_preview, Permission.SETTINGS)
 FORMS['cleanup_confirm'] = Form('مرحلهٔ دوم: تأیید نهایی پاک‌سازی', (), cleanup_done, Permission.SETTINGS)
 

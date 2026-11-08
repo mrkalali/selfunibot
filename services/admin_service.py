@@ -55,7 +55,7 @@ def configure(session, config, actor, key, value):
 
 def broadcast(session, config, actor, group, message):
     require(session, config, actor, Permission.BROADCAST)
-    groups = {"all", *[r.value for r in RoleName], "MALE", "FEMALE"}
+    groups = announcement_groups(session)
     if group not in groups:
         raise DomainError("گروه مخاطب مجاز نیست.")
     message = clean(message, 2000)
@@ -63,12 +63,7 @@ def broadcast(session, config, actor, group, message):
     for user in session.scalars(
         select(User).where(User.chat_id.is_not(None), User.blocked.is_(False))
     ):
-        matches = (
-            group == "all"
-            or str(user.category) == group
-            or str(user.gender) == group
-            or group in effective_roles(session, config, user)
-        )
+        matches = announcement_recipient(session, config, user, group)
         if matches:
             enqueue(
                 session,
@@ -76,10 +71,28 @@ def broadcast(session, config, actor, group, message):
                 "📢 اطلاعیه دانشگاه\n\n" + message,
                 actor_id=actor.id,
                 permission=Permission.BROADCAST,
+                group=group, open_action='home',
             )
             count += 1
     audit(session, actor, "broadcast_queued", f"{group}:{count}")
     return count
+
+
+def announcement_recipient(session, config, user, group):
+    if group.startswith('group:'):
+        defined = session.get(ReservationGroup,int(group.split(':')[1]))
+        return not user.blocked and defined is not None and defined.active and user.group_id==defined.id
+    return not user.blocked and (group=='all' or str(user.category)==group
+        or str(user.gender)==group or group in effective_roles(session,config,user))
+
+
+def announcement_groups(session):
+    from models import Role
+    from services.common import label
+    groups = {key:label(key) for key in ['all', *RoleName, 'MALE','FEMALE']}
+    groups.update({r.name:r.title for r in session.scalars(select(Role).where(Role.active))})
+    groups.update({f'group:{g.id}':f'گروه رزرو: {g.name}' for g in session.scalars(select(ReservationGroup).where(ReservationGroup.active))})
+    return groups
 
 
 def financial_report(session, config, actor, day, period):
