@@ -23,6 +23,7 @@ class Context:
     route: str | None = None
     command_id: int | None = None
     start_command: bool = False
+    media_job_id: int | None = None
 
     def respond(self, text, markup=None):
         if self.error_text:

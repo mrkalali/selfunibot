@@ -34,10 +34,11 @@ class Permission(StrEnum):
     SELF_SERVICE = "SELF_SERVICE"
 
 
-ADMIN_ROLES = {RoleName.CAFETERIA_MANAGER, RoleName.FINANCIAL_MANAGER, RoleName.CHEF}
+ADMIN_ROLES = {RoleName.GENERAL_MANAGER, RoleName.CAFETERIA_MANAGER, RoleName.FINANCIAL_MANAGER, RoleName.CHEF}
 CATEGORIES = {RoleName.STUDENT, RoleName.STAFF, RoleName.FACULTY, RoleName.OTHER}
 ROLE_PERMISSIONS = {
     RoleName.SUPER_ADMIN: set(Permission),
+    RoleName.GENERAL_MANAGER: set(Permission),
     RoleName.CAFETERIA_MANAGER: {
         Permission.ADMIN,
         Permission.MENU,
@@ -83,7 +84,7 @@ def effective_roles(session, config, user):
 
 def allowed(session, config, user, permission):
     roles = effective_roles(session, config, user)
-    if RoleName.SUPER_ADMIN in roles:
+    if roles & {RoleName.SUPER_ADMIN, RoleName.GENERAL_MANAGER}:
         return True
     if permission in {Permission.ROLES, Permission.GROUPS, Permission.SETTINGS, Permission.BROADCAST}:
         return False
@@ -123,7 +124,7 @@ def assign_role(session, config, actor, target, role, grant=True):
     defined = session.get(Role, role)
     if not defined or not defined.active or role in CATEGORIES or role == RoleName.SUPER_ADMIN:
         raise DomainError(
-            "مدیر کل فقط از تنظیمات امن سرور تعیین می‌شود؛ نقش انتخاب‌شده مجاز نیست."
+            "مدیر اصلی فقط از تنظیمات امن سرور تعیین می‌شود؛ نقش انتخاب‌شده مجاز نیست."
         )
     row = session.get(UserRole, (target.id, role))
     if grant and not row:
@@ -147,7 +148,7 @@ def save_role(session, config, actor, title, role_id=None, active=True, permissi
     import secrets
     if not set(permissions) <= DELEGABLE:
         raise DomainError("این مجوز مخصوص مدیر اصلی است.")
-    if role_id == RoleName.SUPER_ADMIN or role_id in CATEGORIES:
+    if role_id in {RoleName.SUPER_ADMIN, RoleName.GENERAL_MANAGER} or role_id in CATEGORIES:
         raise DomainError("این نقش از این بخش قابل تغییر نیست.")
     role = session.get(Role, role_id) if role_id else Role(name='R' + secrets.token_hex(6))
     if role is None:

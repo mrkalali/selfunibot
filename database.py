@@ -73,7 +73,7 @@ def put_setting(session, key, value):
 
 def enqueue(
     session, chat_id, message, keyboard=None, *, actor_id=None, permission=None,
-    ticket_id=None, open_action=None, group=None, dedupe=None,
+    ticket_id=None, open_action=None, group=None, dedupe=None, open_label='📩 مشاهده در ربات',
 ):
     if chat_id is None:
         return
@@ -99,7 +99,7 @@ def enqueue(
     if open_action:
         session.flush()
         row.payload = {**row.payload, '_open':open_action,
-            'reply_markup':{'inline_keyboard':[[{'text':'📩 مشاهده در ربات','callback_data':f'notice:{row.id}'}]]}}
+            'reply_markup':{'inline_keyboard':[[{'text':open_label,'callback_data':f'notice:{row.id}'}]]}}
 
 
 def seed(s, migrated):
@@ -116,6 +116,8 @@ def seed(s, migrated):
         if not row.title:
             row.title = label(role)
             row.permissions = list(ROLE_PERMISSIONS[role])
+        if role == RoleName.SUPER_ADMIN and row.title == 'مدیر کل':
+            row.title = label(role)
     for code in ('STUDENT', 'STAFF', 'FACULTY', 'OTHER', 'GUEST'):
         if not s.scalar(select(ReservationGroup).where(ReservationGroup.code == code)):
             s.add(ReservationGroup(code=code, name=label(code)))

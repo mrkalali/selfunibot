@@ -30,6 +30,7 @@ class Form:
     permission: object = None
     preview: object = None
     confirm: bool = True
+    confirm_label: str = 'تأیید'
 
 
 FORMS = {}
@@ -170,7 +171,7 @@ def prompt(ctx, row):
         if form.preview:
             lines.append(form.preview(ctx, data['values']))
         text = "\n".join(lines)
-        buttons.append(("تأیید", f"fo:{nonce}"))
+        buttons.append((form.confirm_label, f"fo:{nonce}"))
         if len(fields)==1 and fields[0].kind=='date':
             buttons.append(('📅 انتخاب تاریخ دیگر',f'fb:{nonce}'))
     buttons.append(("❌ انصراف", "cancel"))

@@ -21,7 +21,8 @@ READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'min
     'review', 'cards', 'mypayments', 'history', 'refunds', 'tickets', 'ticket',
     'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers',
     'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery',
-    'filelist', 'storage', 'reportdates', 'foodreport', 'reservationreport'})
+    'filelist', 'filemanager', 'filedates', 'storage', 'database', 'cleanperiods',
+    'reportdates', 'foodreport', 'reservationreport'})
 
 
 def cleanup_candidate(event):
@@ -118,8 +119,11 @@ def resolve(ctx, data):
             from services.ticket_service import accessible
             accessible(ctx.session,ctx.config,ctx.user,job.ticket_id)
         action = job.payload.get('_open')
-        if not action or action.split(':')[0] not in {'ticket','rv','mine','home'}:
+        if not action or action.split(':')[0] not in {'ticket','rv','mine','home','storage'}:
             raise DomainError(STALE)
+        if action == 'storage':
+            from permissions import Permission
+            require(ctx.session, ctx.config, ctx.user, Permission.SETTINGS)
         return action
     row = get(ctx)
     if row.updated_at + TTL <= utcnow():
@@ -202,6 +206,11 @@ def show(ctx, text, markup=None, *, remember=True, page=0):
         pending.payload = {**pending.payload, '_start': True}
     if start_ids:
         pending.payload = {**pending.payload, '_start_ids': list(dict.fromkeys(start_ids))}
+    if ctx.media_job_id is not None:
+        pending.payload = {**pending.payload, '_after_media':ctx.media_job_id, '_force_bottom':True}
+        media = ctx.session.get(Outbox, ctx.media_job_id)
+        media.payload = {**media.payload, '_navigation_token':token}
+        ctx.media_job_id = None
     ctx.session.add(pending)
 
 
@@ -305,6 +314,7 @@ async def deliver(api, db, row_id, user_id, payload):
     """
     command_id = payload.get('_command_id')
     start = payload.get('_start', False)
+    after_media = payload.get('_after_media')
     payload = {k: v for k, v in payload.items() if k != 'token' and not k.startswith('_')}
     with db.transaction() as s:
         nav = s.get(Navigation, user_id)
@@ -326,7 +336,7 @@ async def deliver(api, db, row_id, user_id, payload):
     if command_id is not None and not command_done and not start:
         removed = await cleanup_user_message(api, db, payload['chat_id'], command_id)
         with db.transaction() as s:
-            force_bottom = not removed or not at_tail(s, user_id)
+            force_bottom = force_bottom or not removed or not at_tail(s, user_id)
             row = s.get(Outbox, row_id)
             row.payload = {**row.payload, '_command_done': True, '_force_bottom': force_bottom}
     if message_id is not None and not replacing:
@@ -342,7 +352,7 @@ async def deliver(api, db, row_id, user_id, payload):
                 if exc.code not in {400, 403, 404, 405, 501} and not exc.unsupported:
                     raise
                 record_limitation(db, 'editMessageText', payload['chat_id'], exc)
-        if start:
+        if start or after_media:
             # Keep the old menu until the replacement is confirmed and tracked.
             with db.transaction() as s:
                 row = s.get(Outbox, row_id)

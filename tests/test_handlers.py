@@ -33,7 +33,7 @@ class FakeAPI:
         self.calls.append((method, payload))
         if self.fail:
             raise self.fail
-        return {'message_id': 500} if method in {'sendMessage', 'editMessageText'} else True
+        return {'message_id': 500} if method in {'sendMessage', 'editMessageText', 'sendPhoto', 'sendDocument'} else True
 
     async def receipt(self, file_id, limit):
         return "a" * 64

@@ -19,7 +19,7 @@ DEPARTMENTS = {*ADMIN_ROLES, RoleName.SUPER_ADMIN}
 def departments(session, config, actor):
     roles = effective_roles(session, config, actor)
     available = {r.name for r in session.scalars(select(Role).where(Role.active)) if Permission.TICKETS in r.permissions} | {RoleName.SUPER_ADMIN}
-    return available if RoleName.SUPER_ADMIN in roles else roles & available
+    return available if roles & {RoleName.SUPER_ADMIN, RoleName.GENERAL_MANAGER} else roles & available
 
 
 def accessible(session, config, actor, ticket_id):

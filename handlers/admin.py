@@ -83,6 +83,10 @@ def role_view(ctx,key):
     ctx.guard=Permission.ROLES
     role=ctx.session.get(Role,key)
     if not role or key in {'SUPER_ADMIN','STUDENT','STAFF','FACULTY','OTHER'}: raise DomainError('نقش قابل ویرایش نیست.')
+    if key == RoleName.GENERAL_MANAGER:
+        ctx.respond('🛡 مدیر کل\nهمهٔ امکانات اجرایی مدیریت را دارد. هویت مدیر اصلی فقط در سرور تعیین می‌شود.',
+                    keyboard([('کاربران نقش', f'roleusers:{key}:0')], 'roles:0'))
+        return
     buttons=[(('✅ ' if p in role.permissions else '▫️ ')+PERMISSION_LABELS[p],f'rperm:{key}:{p}') for p in sorted(DELEGABLE)]
     buttons += [('نام / وضعیت نقش',f'rename:{key}'),('کاربران نقش',f'roleusers:{key}:0')]
     ctx.respond(f'🛡 {role.title} — {"فعال" if role.active else "غیرفعال"}\nهر دکمه مجوز همان عملیات را تغییر می‌دهد.',keyboard(buttons,'roles:0',columns=2))
@@ -189,7 +193,8 @@ def dashboard(ctx):
         (Permission.USERS,'👥 کاربران','users:0'), (Permission.USERS_EDIT,'✏️ اصلاح مشخصات','users:0'),
         (Permission.ROLES,'🛡 نقش‌ها','roles:0'),(Permission.GROUPS,'👥 گروه‌های رزروکننده','groups:0'),
         (Permission.PAYMENTS,'💳 مالی','financial'), (Permission.CARDS,'💳 کارت‌ها','cards:0'),
-        (Permission.PAYMENTS,'📁 فایل‌های کاربران','files'), (Permission.SETTINGS,'🗄 پایگاه داده','storage'),
+        (Permission.PAYMENTS,'📁 مدیریت فایل‌ها','filemanager'), (Permission.SETTINGS,'🗄 مدیریت پایگاه داده','database'),
+        (Permission.SETTINGS,'💾 وضعیت حافظه','storage'),
         (Permission.KITCHEN,'📊 آمار غذا','reports'), (Permission.FINANCE,'📊 گزارش مالی','finance'),
         (Permission.TICKETS,'🎫 تیکت‌ها','tickets:assigned:0'),
         (Permission.SETTINGS,'⚙️ تنظیمات','settings'),(Permission.BROADCAST,'📢 اطلاعیه','broadcast'),
@@ -437,7 +442,7 @@ def handle(ctx, action, text):
             for key, title in admin_service.EDITABLE_SETTINGS.items()
         ]
         ctx.respond(
-            "تنظیمات سامانه؛ مدیر کل و توکن فقط در سرور تغییر می‌کنند.",
+            "تنظیمات سامانه؛ مدیر اصلی و توکن فقط در سرور تغییر می‌کنند.",
             keyboard(buttons, "admin"),
         )
     elif parts[0] == "setting":

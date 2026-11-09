@@ -185,6 +185,8 @@ class Application:
 
     def maintain(self):
         with self.db.transaction() as s:
+            from services.storage_service import monitor_storage
+            monitor_storage(s, self.config)
             expire_holds(s)
             s.execute(delete(Conversation).where(Conversation.expires_at <= utcnow()))
             s.execute(delete(ProcessedCallback).where(ProcessedCallback.created_at < utcnow()-timedelta(days=7)))
@@ -230,6 +232,15 @@ class Application:
                         else:
                             row.failed = True  # Superseded UI, never deliver it.
                             continue
+                    if row.method == 'navigation' and row.payload.get('_after_media'):
+                        media = s.get(Outbox, row.payload['_after_media'])
+                        if media and not media.sent_at and not media.failed:
+                            row.available_at = max(media.available_at, utcnow() + timedelta(seconds=1))
+                            continue
+                        if (not media or media.failed) and not row.payload.get('_media_error'):
+                            warning = '⚠️ نمایش تصویر رسید انجام نشد یا نتیجهٔ ارسال نامشخص است. برای تلاش دوباره، رسید را از فهرست باز کنید.\n\n'
+                            row.payload = {**row.payload, 'text':warning + row.payload['text'], '_media_error':True}
+                            nav.view = {**nav.view, 'text':warning + nav.view['text']}
                 if row.actor_id:
                     actor = s.get(User, row.actor_id)
                     try:
@@ -266,6 +277,14 @@ class Application:
                     row.payload = {**row.payload,'_sending_notice':True}
                     payload = {k:v for k,v in payload.items() if not k.startswith('_')}
                 receipt_id = payload.pop('_receipt_payment_id', None)
+                receipt_media = receipt_id is not None and bool(payload.get('_navigation_token'))
+                if receipt_media:
+                    token = payload.pop('_navigation_token')
+                    nav = s.get(Navigation, actor_id)
+                    if not nav or nav.view.get('token') != token or payload.pop('_sending_media', False):
+                        row.failed = True
+                        continue
+                    row.payload = {**row.payload, '_sending_media':True}
                 if receipt_id:
                     payment = s.get(Payment, receipt_id)
                     if not payment or not payment.receipt_file_id or payment.receipt_file_id != payload.get('photo', payload.get('document')):
@@ -288,7 +307,7 @@ class Application:
                             navigation.set_tail(s, actor_id, False)
                 else:
                     result = await self.api.call(method, **payload)
-                    if notification:
+                    if notification or receipt_media:
                         if not isinstance(result,dict) or type(result.get('message_id')) is not int:
                             raise BaleError(ambiguous=True)
                         message_id=result['message_id']
@@ -299,14 +318,15 @@ class Application:
                 row.attempts += 1
                 if error is None:
                     row.sent_at = utcnow()
-                    if notification:
-                        row.payload={**row.payload,'_delivered_message_id':message_id,'_sending_notice':False}
+                    if notification or receipt_media:
+                        row.payload={**row.payload,'_delivered_message_id':message_id,
+                                     '_sending_notice' if notification else '_sending_media':False}
                     if method == 'navigation':
                         s.get(Navigation, actor_id).message_id = message_id
                 else:
-                    if notification:
+                    if notification or receipt_media:
                         unknown = error.ambiguous or error.code==0 or error.code>=500
-                        row.payload={**row.payload,'_sending_notice':unknown}
+                        row.payload={**row.payload,'_sending_notice' if notification else '_sending_media':unknown}
                         error.ambiguous = unknown
                     row.failed = (
                         error.ambiguous or error.unsupported
@@ -323,7 +343,7 @@ class Application:
                     )
                     if error.code==429:
                         put_setting(s,'bale_delivery_after',row.available_at.timestamp())
-            if error is None and method == 'navigation' and payload.get('_start_ids'):
+            if error is None and method == 'navigation' and (payload.get('_start_ids') or payload.get('_after_media')):
                 await navigation.finish_start(self.api, self.db, row_id, actor_id, message_id)
             await asyncio.sleep(0.06)
 

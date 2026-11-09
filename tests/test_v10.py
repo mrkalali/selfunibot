@@ -245,11 +245,11 @@ def test_text_receipt_rejects_invalid_data(env,amount,day,tracking):
 
 def test_file_filters_bulk_select_confirm_stale_callback(env):
     ids=old_receipts(env)
-    ui=UI(env,102);ui.send('/start');ui.send(action='admin');ui.send(action='files')
+    ui=UI(env,102);ui.send('/start');ui.send(action='admin');ui.send(action='filemanager');ui.send(action='files')
     ui.send(action='filefilter')
     for _ in range(2):
         ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':-')))
-    ui.send('-')
+    ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':-')))
     for value in ('APPROVED','photo'):
         choice=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':'+value))
         ui.send(action=choice)
@@ -267,14 +267,15 @@ def test_file_filters_bulk_select_confirm_stale_callback(env):
         assert s.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action=='receipt_deleted'))==2
 
 
-def test_database_two_confirmations_ui(env):
+def test_database_period_selection_and_confirmation_ui(env):
     with env.db.transaction() as s: age_menu(s,env);free_reservation(s,env,1000)
-    ui=UI(env,101);ui.send('/start');ui.send(action='admin');ui.send(action='storage');ui.send(action='cleanupbefore')
-    ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('fv:') and v.endswith(':'+today().isoformat())));ui.confirm()
-    assert 'مرحلهٔ دوم' in ui.text() and 'حذف دائمی: 1' in ui.text()
+    ui=UI(env,101);ui.send('/start');ui.send(action='admin');ui.send(action='database');ui.send(action='cleanperiods:day:0')
+    ui.send(action=next(v for v in ui.view().view['actions'].values() if v.startswith('cleantoggle:')))
+    ui.send(action='cleanpreview')
+    assert 'تعداد: 1 مورد' in ui.text() and 'حذف: 1' in ui.text()
     with env.db.transaction() as s: assert s.get(Reservation,1000)
     ui.confirm()
-    assert 'حذف واقعی: 1' in ui.text()
+    assert '1 مورد قدیمی پاک' in ui.text()
     with env.db.transaction() as s: assert s.get(Reservation,1000) is None
 
 

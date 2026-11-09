@@ -187,6 +187,10 @@ def show_review(ctx, payment_id):
         ]
     if p.needs_refund and not p.refunded_at:
         buttons.append(("بازپرداخت انجام شد", f"refund:{p.id}"))
+    next_id = ctx.session.scalar(select(Payment.id).where(Payment.status == PS.SUBMITTED, Payment.id != p.id)
+                                 .order_by(Payment.submitted_at, Payment.id).limit(1))
+    if next_id:
+        buttons.append(('🧾 رسید بعدی', f'review:{next_id}'))
     if receipt and receipt.kind == 'text':
         content += f'\nرسید متنی | مبلغ اظهارشده: {money(receipt.paid_amount)}\nتاریخ پرداخت: {fmt(receipt.paid_on, ctx.config.tz)}\n{receipt.description or ""}'
         content += '\n⚠️ اعلام کاربر است، نه تأیید بانک. فقط پس از تطبیق مستقل تأیید کنید؛ در صورت نامشخص بودن، در صف بررسی بماند.'
@@ -204,10 +208,15 @@ def show_review(ctx, payment_id):
         content += f'\nپیوست/توضیحات رسید در {fmt(receipt.deleted_at, ctx.config.tz)} حذف شده؛ سابقه مالی محفوظ است.'
     elif p.receipt_file_id:
         document = receipt and receipt.kind == 'document'
-        ctx.session.add(Outbox(method='sendDocument' if document else 'sendPhoto',
+        media = Outbox(method='sendDocument' if document else 'sendPhoto',
             payload={'chat_id':ctx.user.chat_id, 'document' if document else 'photo':p.receipt_file_id,
                      'caption':f'رسید {p.id}؛ وصول وجه را مستقل بررسی کنید.', '_receipt_payment_id':p.id},
-            actor_id=ctx.user.id, permission=Permission.PAYMENTS))
+            actor_id=ctx.user.id, permission=Permission.PAYMENTS)
+        ctx.session.add(media)
+        ctx.session.flush()
+        ctx.media_job_id = media.id
+    elif not receipt or receipt.kind != 'text':
+        content += '\n⚠️ تصویر رسید در دسترس نیست؛ از اطلاعات پرداخت برای پیگیری استفاده کنید.'
     ctx.respond(content, keyboard(buttons, "queue:0"))
 
 
