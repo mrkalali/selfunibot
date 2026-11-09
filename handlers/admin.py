@@ -84,10 +84,17 @@ def role_view(ctx,key):
     require(ctx.session,ctx.config,ctx.user,Permission.ROLES)
     ctx.guard=Permission.ROLES
     role=ctx.session.get(Role,key)
-    if not role or key in {'SUPER_ADMIN','STUDENT','STAFF','FACULTY','OTHER'}: raise DomainError('نقش قابل ویرایش نیست.')
+    if not role or key in {'STUDENT','STAFF','FACULTY','OTHER'}: raise DomainError('نقش قابل ویرایش نیست.')
+    if key == RoleName.SUPER_ADMIN:
+        ctx.respond('🛡 ادمین اصلی — نقش سیستمی\nشناسه‌های این نقش از تنظیم امن SUPER_ADMIN_IDS خوانده می‌شوند. '
+                    'تخصیص یا لغو این نقش از داخل ربات انجام نمی‌شود؛ آخرین ادمین اصلی باید فعال بماند.',
+                    keyboard([('ادمین‌های اصلی', f'roleusers:{key}:0')], 'roles:0'))
+        return
     if key == RoleName.GENERAL_MANAGER:
-        ctx.respond('🛡 مدیر کل\nهمهٔ امکانات اجرایی مدیریت را دارد. هویت مدیر اصلی فقط در سرور تعیین می‌شود.',
-                    keyboard([('کاربران نقش', f'roleusers:{key}:0')], 'roles:0'))
+        ctx.respond('🛡 مدیر کل — نقش سیستمی\nهمهٔ امکانات اجرایی مدیریت را دارد. '
+                    'برای لغو دسترسی، مدیر را از فهرست اعضا انتخاب کنید و «تخصیص / لغو نقش» را بزنید.',
+                    keyboard([('➕ تعیین مدیر کل', 'managerusers:0'),
+                              ('مشاهده / لغو دسترسی مدیران کل', f'roleusers:{key}:0')], 'roles:0'))
         return
     buttons=[(('✅ ' if p in role.permissions else '▫️ ')+PERMISSION_LABELS[p],f'rperm:{key}:{p}') for p in sorted(DELEGABLE)]
     buttons += [('نام / وضعیت نقش',f'rename:{key}'),('کاربران نقش',f'roleusers:{key}:0')]
@@ -175,11 +182,15 @@ def extended(ctx,parts):
         ctx.guard=Permission.ROLES if role_mode else Permission.GROUPS
         offset=number(parts[1]); model=Role if role_mode else ReservationGroup
         query=select(model)
-        if role_mode: query=query.where(Role.name.not_in(['SUPER_ADMIN','STUDENT','STAFF','FACULTY','OTHER'])).order_by(Role.name)
+        if role_mode: query=query.where(Role.name.not_in(['SUPER_ADMIN','GENERAL_MANAGER','STUDENT','STAFF','FACULTY','OTHER'])).order_by(Role.name)
         else: query=query.order_by(ReservationGroup.id)
         rows=ctx.session.scalars(query.offset(offset).limit(11)).all()
         buttons=[('➕ افزودن', 'rolenew' if role_mode else 'groupnew')]
-        buttons += [(r.title if role_mode else r.name,f'roleview:{r.name}' if role_mode else f'groupedit:{r.id}') for r in rows[:10]]
+        if role_mode:
+            buttons = [('🛡 ادمین اصلی — سیستمی', 'roleview:SUPER_ADMIN'),
+                       ('🛡 مدیر کل — سیستمی', 'roleview:GENERAL_MANAGER')] + buttons
+        buttons += [(r.title + (' — سیستمی' if r.name in set(RoleName) else ' — سفارشی') if role_mode else r.name,
+                     f'roleview:{r.name}' if role_mode else f'groupedit:{r.id}') for r in rows[:10]]
         ctx.respond('نقش‌ها و مجوزها' if role_mode else 'گروه‌های رزروکننده',keyboard(buttons+page_buttons(rows,action,offset),'admin'))
     elif action in {'rolenew','rename'}:
         start(ctx,'role_definition',{'role_id':parts[1]} if len(parts)>1 else {})
@@ -199,8 +210,26 @@ def extended(ctx,parts):
         role_view(ctx,role.name)
     elif action=='roleusers':
         require(ctx.session,ctx.config,ctx.user,Permission.ROLES); ctx.guard=Permission.ROLES
-        offset=number(parts[2]); rows=ctx.session.scalars(select(User).join(UserRole).where(UserRole.role==parts[1]).order_by(User.id).offset(offset).limit(11)).all()
+        offset=number(parts[2])
+        query = (select(User).where(User.bale_id.in_(ctx.config.super_admin_ids)) if parts[1] == RoleName.SUPER_ADMIN
+                 else select(User).join(UserRole).where(UserRole.role==parts[1]))
+        rows=ctx.session.scalars(query.order_by(User.id).offset(offset).limit(11)).all()
         ctx.respond('کاربران نقش',keyboard([(f'{u.first_name} {u.last_name}',f'user:{u.id}') for u in rows[:10]]+page_buttons(rows,f'roleusers:{parts[1]}',offset),f'roleview:{parts[1]}'))
+    elif action == 'managerusers':
+        require(ctx.session, ctx.config, ctx.user, Permission.ROLES); ctx.guard = Permission.ROLES
+        offset = number(parts[1])
+        rows = ctx.session.scalars(select(User).where(User.registered, User.blocked.is_(False))
+                                  .order_by(User.id).offset(offset).limit(11)).all()
+        ctx.respond('کاربر ثبت‌نام‌شده را برای تعیین مدیر کل انتخاب کنید.',
+                    keyboard([(f'{u.first_name} {u.last_name} — {u.bale_id}', f'managergrant:{u.id}') for u in rows[:10]]
+                             + page_buttons(rows, 'managerusers', offset)))
+    elif action == 'managergrant':
+        require(ctx.session, ctx.config, ctx.user, Permission.ROLES)
+        target = ctx.session.get(User, number(parts[1], 1))
+        if not target or not target.registered or target.blocked:
+            raise DomainError('کاربر باید ثبت‌نام‌شده و فعال باشد.')
+        start(ctx, 'role', {'user_id':target.id, 'role':RoleName.GENERAL_MANAGER.value, 'grant':'true',
+              'summary':f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\nاعطای همهٔ دسترسی‌های اجرایی مدیریت'}, ready=True)
     elif action in {'groupnew','groupedit'}:
         start(ctx,'group_definition',{'group_id':number(parts[1],1)} if len(parts)>1 else {})
     elif action=='archiveunused': start(ctx,'archive_unused',{'summary':'غذاها و منوهای بدون سابقه رزرو غیرفعال خواهند شد.'})

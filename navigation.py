@@ -19,7 +19,7 @@ COMMANDS = frozenset({'/start', '/myid', '/admin', '/cancel'})
 READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'mine',
     'rv', 'foods', 'menus', 'weekedit', 'week', 'mday', 'menuedit', 'pay', 'queue',
     'review', 'cards', 'mypayments', 'history', 'refunds', 'tickets', 'ticket',
-    'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers',
+    'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers', 'managerusers',
     'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery',
     'filelist', 'filemanager', 'filedates', 'storage', 'database', 'cleanperiods',
     'reportdates', 'foodreport', 'reservationreport'})

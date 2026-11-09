@@ -90,6 +90,59 @@ def test_general_manager_assignment_ui_restart_and_revocation(env):
         check_integrity(s)
 
 
+def test_system_roles_visible_on_every_page_and_owner_members_use_environment(env):
+    with env.db.transaction() as s:
+        root = actor(s, env, 'super')
+        for i in range(12): save_role(s, env.cfg, root, f'نقش سفارشی {i}')
+        # A forged database assignment must never appear as an actual owner.
+        s.add(UserRole(user_id=env.ids['student'], role=RoleName.SUPER_ADMIN))
+    ui = start_admin(env, 101); ui.send(action='roles:0')
+    assert {'roleview:SUPER_ADMIN','roleview:GENERAL_MANAGER'} <= set(ui.view().view['actions'].values())
+    labels = [b['text'] for row in ui.view().view['markup']['inline_keyboard'] for b in row]
+    assert any('سفارشی' in value for value in labels) and any('سیستمی' in value for value in labels)
+    ui.send(action='roles:10')
+    assert {'roleview:SUPER_ADMIN','roleview:GENERAL_MANAGER'} <= set(ui.view().view['actions'].values())
+    ui.send(action='roleview:SUPER_ADMIN')
+    assert 'SUPER_ADMIN_IDS' in ui.text()
+    ui.send(action='roleusers:SUPER_ADMIN:0')
+    assert f'user:{env.ids["super"]}' in ui.view().view['actions'].values()
+    assert f'user:{env.ids["student"]}' not in ui.view().view['actions'].values()
+    with env.db.transaction() as s:
+        assert not allowed(s, env.cfg, actor(s, env), Permission.ROLES)
+
+
+def test_manager_shortcut_confirmation_immediate_permissions_and_restart(env):
+    with env.db.transaction() as s:
+        identify(s, 9999, 9999)
+        actor(s, env, 'student').blocked = True
+    ui = start_admin(env, 101); ui.send(action='roles:0'); ui.send(action='roleview:GENERAL_MANAGER')
+    ui.send(action='managerusers:0')
+    assert f'managergrant:{env.ids["student"]}' not in ui.view().view['actions'].values()
+    with env.db.transaction() as s:
+        new_id = s.scalar(select(User.id).where(User.bale_id == 9999))
+    assert f'managergrant:{new_id}' not in ui.view().view['actions'].values()
+    ui.send(action=f'managergrant:{env.ids["other"]}'); ui.send(action='cancel')
+    with env.db.transaction() as s: assert not allowed(s, env.cfg, actor(s, env, 'other'), Permission.ROLES)
+    ui.send(action=f'managergrant:{env.ids["other"]}'); ui.confirm()
+    with env.db.transaction() as s:
+        assert s.get(UserRole, (env.ids['other'], RoleName.GENERAL_MANAGER))
+        assert all(allowed(s, env.cfg, actor(s, env, 'other'), permission) for permission in Permission)
+    env.db.initialize()
+    manager = start_admin(env, 104)
+    assert 'roles:0' in manager.view().view['actions'].values()
+    manager.send(action='roles:0')
+    assert {'roleview:SUPER_ADMIN','roleview:GENERAL_MANAGER'} <= set(manager.view().view['actions'].values())
+
+
+@pytest.mark.parametrize('actor_name', ['student', 'finance'])
+def test_manager_shortcut_denies_unauthorized_actors(env, actor_name):
+    with env.db.transaction() as s:
+        ctx = Context(s, env.cfg, actor(s, env, actor_name))
+        for action in ('roles:0', 'roleview:SUPER_ADMIN', 'managerusers:0', f'managergrant:{env.ids["other"]}'):
+            with pytest.raises(DomainError): dispatch(ctx, action=action)
+        assert not s.get(UserRole, (env.ids['other'], RoleName.GENERAL_MANAGER))
+
+
 @pytest.mark.parametrize('name', ['super','other'])
 def test_both_principal_admins_edit_profile_and_category(env, name):
     grant_manager(env)
