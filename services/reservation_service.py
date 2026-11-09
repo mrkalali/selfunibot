@@ -1,6 +1,6 @@
 from datetime import timedelta, datetime, time
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import delete, func, literal, select
 
 from database import enqueue, get_setting
 from models import (
@@ -37,6 +37,8 @@ def save_food(session, config, actor, name, price=None, food_id=None, active=Tru
     food = session.get(Food, food_id) if food_id else Food()
     if food is None:
         raise DomainError("غذا پیدا نشد.")
+    if food_id and not active and food_has_current_reservations(session, food_id):
+        raise DomainError('این غذا رزرو جاری یا آینده دارد و فعلاً قابل بایگانی نیست.')
     duplicate = session.scalar(
         select(Food.id).where(Food.name == name, Food.id != (food_id or 0))
     )
@@ -52,6 +54,47 @@ def save_food(session, config, actor, name, price=None, food_id=None, active=Tru
             set_price(session, config, actor, food.id, group.id, price)
     audit(session, actor, "food_saved", food.id)
     return food
+
+
+def food_has_current_reservations(session, food_id):
+    return bool(session.scalar(select(Reservation.id).join(MealMenu).where(
+        MealMenu.food_id == food_id, Reservation.status.in_(ACTIVE),
+        (MealMenu.meal_date >= today()) | (MealMenu.collection_end >= utcnow())).limit(1)))
+
+
+def food_removal_plan(session, config, actor, food_id):
+    require(session, config, actor, Permission.MENU)
+    from services.storage_service import fingerprint
+    food = session.get(Food, food_id)
+    if not food:
+        raise DomainError('غذا پیدا نشد.')
+    if food_has_current_reservations(session, food_id):
+        raise DomainError('این غذا رزرو جاری یا آینده دارد و فعلاً قابل حذف یا بایگانی نیست.')
+    menus = list(session.execute(select(MealMenu.id, MealMenu.meal_date, MealMenu.active).where(MealMenu.food_id == food_id).order_by(MealMenu.id)))
+    bookings = list(session.execute(select(Reservation.id, Reservation.status).join(MealMenu)
+                                   .where(MealMenu.food_id == food_id).order_by(Reservation.id)))
+    payments = session.scalar(select(func.count()).select_from(Payment).join(Reservation).join(MealMenu).where(MealMenu.food_id == food_id))
+    operation = 'archive' if menus else 'delete'
+    stamp = fingerprint((food.id, food.name, food.active, food.price, [tuple(m) for m in menus], [tuple(r) for r in bookings], payments))
+    return food, {'menus':len(menus), 'reservations':len(bookings), 'payments':payments}, operation, stamp
+
+
+def remove_food(session, config, actor, food_id, expected):
+    from services.storage_service import backup_before_cleanup
+    food, _, operation, stamp = food_removal_plan(session, config, actor, food_id)
+    if stamp != expected:
+        raise DomainError('اطلاعات غذا یا سوابق آن تغییر کرده است؛ دوباره تأیید کنید.')
+    backup_before_cleanup(session)
+    if operation == 'archive':
+        food.active = False
+        for menu in session.scalars(select(MealMenu).where(MealMenu.food_id == food_id)):
+            menu.active = False
+    else:
+        session.execute(delete(FoodPrice).where(FoodPrice.food_id == food_id))
+        session.delete(food)
+    audit(session, actor, 'food_archived' if operation == 'archive' else 'food_deleted', food_id)
+    session.flush()
+    return operation
 
 
 def save_menu(

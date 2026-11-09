@@ -86,7 +86,14 @@ def complete_food(ctx, data):
     for key,value in data.items():
         if key.startswith('price_'):
             service.set_price(ctx.session,ctx.config,ctx.user,row.id,int(key[6:]),value)
-    ctx.respond('✅ غذا و تعرفه‌ها ذخیره شد.',keyboard(back='foods:0'))
+    ctx.error_text = '✅ غذا و تعرفه‌ها ذخیره شد.'
+    show_foods(ctx)
+
+
+def complete_food_delete(ctx, data):
+    operation = service.remove_food(ctx.session, ctx.config, ctx.user, data['food_id'], data['fingerprint'])
+    ctx.error_text = '✅ غذا بایگانی شد؛ سوابق رزرو و پرداخت حفظ شدند.' if operation == 'archive' else '✅ غذا حذف شد.'
+    show_foods(ctx)
 
 
 def menu_preview(ctx, data):
@@ -118,6 +125,7 @@ FORMS['reserve']=Form('تأیید درخواست رزرو',(),complete_reserve)
 FORMS['cancel_reservation']=Form('تأیید لغو رزرو',(),complete_cancel)
 FORMS['collect']=Form('ثبت اعلام دریافت غذا',(),complete_collect)
 FORMS['food']=Form('ثبت غذا و تعرفه گروه‌ها',food_fields,complete_food,Permission.MENU)
+FORMS['food_delete']=Form('⚠️ حذف یا بایگانی غذا تأیید می‌شود؟', (), complete_food_delete, Permission.MENU, confirm_label='✅ بله، انجام بده')
 DATE_FIELD=Field('day','📅 انتخاب تاریخ',lambda v,c:future_date(v).isoformat(),kind='date')
 FOOD_FIELD=Field('food_id','🍽 انتخاب غذا از فهرست',choices=food_choices)
 FORMS['menu_new']=Form('افزودن منو', (DATE_FIELD, FOOD_FIELD),complete_menu,Permission.MENU,preview=menu_preview)
@@ -130,10 +138,12 @@ FORMS['food_search']=Form('جستجوی غذا',(Field('query','بخشی از ن
 
 
 def show_foods(ctx, offset=0, query=''):
+    ctx.route = f'foods:{offset}'
     require(ctx.session,ctx.config,ctx.user,Permission.MENU)
     ctx.guard=Permission.MENU
     rows=ctx.session.scalars(select(Food).where(Food.name.contains(query,autoescape=True)).order_by(Food.id).offset(offset).limit(11)).all()
     buttons=[('➕ افزودن غذا','foodnew'),('🔎 جستجو','foodsearch')]+[(f'{f.name} — {"فعال" if f.active else "آرشیو"}',f'foodedit:{f.id}') for f in rows[:10]]
+    buttons += [(f'🗑 حذف / بایگانی {f.name}', f'fooddelete:{f.id}') for f in rows[:10]]
     if allowed(ctx.session,ctx.config,ctx.user,Permission.ROLES): buttons.append(('آرشیو غذاهای بدون سابقه','archiveunused'))
     ctx.respond('🍽 غذاها و تعرفه‌ها',keyboard(buttons+page_buttons(rows,'foods',offset),'admin',columns=2))
 
@@ -297,6 +307,12 @@ def handle(ctx, action, text):
         start(ctx,'food_search')
     elif parts[0] in {'foodnew','foodedit'}:
         start(ctx,'food',{'food_id':number(parts[1],1)} if len(parts)>1 else {})
+    elif parts[0] == 'fooddelete':
+        food, counts, operation, stamp = service.food_removal_plan(ctx.session, ctx.config, ctx.user, number(parts[1], 1))
+        start(ctx, 'food_delete', {'food_id':food.id, 'fingerprint':stamp,
+              'summary':food.name + '\n' + tariffs(ctx, food.id)
+                        + f'\nمنوها: {counts["menus"]} | رزروها: {counts["reservations"]} | پرداخت‌ها: {counts["payments"]}\n'
+                        + ('غذا و منوها بایگانی می‌شوند؛ اطلاعات گذشته حفظ می‌شوند.' if operation == 'archive' else 'این غذا سابقهٔ منو و رزرو ندارد و حذف می‌شود.')})
     elif parts[0] in {'menus','weekedit','week'}:
         weekly(ctx,number(parts[1],0,52),parts[0]!='week')
     elif parts[0] == 'menunew':

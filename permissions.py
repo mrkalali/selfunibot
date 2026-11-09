@@ -122,10 +122,14 @@ def audit(session, actor, action, target):
 def assign_role(session, config, actor, target, role, grant=True):
     require(session, config, actor, Permission.ROLES)
     defined = session.get(Role, role)
-    if not defined or not defined.active or role in CATEGORIES or role == RoleName.SUPER_ADMIN:
+    if not defined or (grant and not defined.active) or role in CATEGORIES or role == RoleName.SUPER_ADMIN:
         raise DomainError(
             "مدیر اصلی فقط از تنظیمات امن سرور تعیین می‌شود؛ نقش انتخاب‌شده مجاز نیست."
         )
+    if grant and role == RoleName.GENERAL_MANAGER and (not target.registered or target.blocked):
+        raise DomainError('نقش فقط به کاربر ثبت‌نام‌شده و فعال داده می‌شود.')
+    if not grant and target.id == actor.id and actor.bale_id not in config.super_admin_ids:
+        raise DomainError('برای جلوگیری از قطع دسترسی، لغو نقش خود را به مدیر دیگری بسپارید.')
     row = session.get(UserRole, (target.id, role))
     if grant and not row:
         session.add(UserRole(user_id=target.id, role=role))
@@ -157,3 +161,38 @@ def save_role(session, config, actor, title, role_id=None, active=True, permissi
     session.add(role)
     audit(session, actor, 'role_updated', role.name)
     return role
+
+
+def role_removal_plan(session, config, actor, role_id):
+    require(session, config, actor, Permission.ROLES)
+    from models import Ticket, TicketStatus
+    from services.storage_service import fingerprint
+    role = session.get(Role, role_id)
+    if not role or role_id in set(RoleName):
+        raise DomainError('تعریف نقش‌های اصلی سامانه حذف نمی‌شود؛ برای لغو دسترسی، نقش کاربر را بردارید.')
+    members = list(session.scalars(select(UserRole.user_id).where(UserRole.role == role_id).order_by(UserRole.user_id)))
+    tickets = list(session.execute(select(Ticket.id, Ticket.status).where(Ticket.department == role_id).order_by(Ticket.id)))
+    if any(status != TicketStatus.CLOSED for _, status in tickets):
+        raise DomainError('این نقش تیکت باز دارد؛ ابتدا به تیکت‌ها رسیدگی کنید.')
+    operation = 'archive' if tickets else 'delete'
+    stamp = fingerprint((role.name, role.title, role.active, role.permissions, members, [tuple(t) for t in tickets]))
+    return role, members, operation, stamp
+
+
+def remove_role(session, config, actor, role_id, expected):
+    from services.storage_service import backup_before_cleanup
+    role, members, operation, stamp = role_removal_plan(session, config, actor, role_id)
+    if stamp != expected:
+        raise DomainError('نقش یا کاربران آن تغییر کرده‌اند؛ دوباره تأیید کنید.')
+    backup_before_cleanup(session)
+    for row in session.scalars(select(UserRole).where(UserRole.role == role_id)):
+        session.delete(row)
+        audit(session, actor, 'role_revoked', f'{row.user_id}:{role_id}')
+    session.flush()
+    if operation == 'archive':
+        role.active = False
+    else:
+        session.delete(role)
+    audit(session, actor, 'role_archived' if operation == 'archive' else 'role_deleted', role_id)
+    session.flush()
+    return operation, len(members)

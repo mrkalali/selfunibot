@@ -13,7 +13,7 @@ LABELS = {
     "FACULTY": "هیئت علمی",
     "OTHER": "سایر",
     "GUEST": "مهمان",
-    "SUPER_ADMIN": "مدیر اصلی",
+    "SUPER_ADMIN": "ادمین اصلی",
     "GENERAL_MANAGER": "مدیر کل",
     "CAFETERIA_MANAGER": "مدیر سلف",
     "FINANCIAL_MANAGER": "مدیر مالی",

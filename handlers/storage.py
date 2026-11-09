@@ -121,9 +121,10 @@ def filter_done(ctx, data):
 def receipt_delete_done(ctx, data):
     count = service.delete_receipts(ctx.session, ctx.config, ctx.user, data['ids'], data['fingerprint'])
     save_selection(ctx, {'filters':selection(ctx)['filters'], 'ids':[]})
-    ctx.respond(f'✅ {count} رسید/مرجع حذف شد؛ سابقهٔ مالی و حسابرسی حفظ شد.\n'
-                'فضای محلی آزادشده: ۰ بایت. پیام‌ها و فایل‌های سرور بله حذف نشده‌اند.',
-                keyboard([('بازگشت به فهرست', 'filelist:0')]))
+    ctx.error_text = (f'✅ {count} رسید/مرجع حذف شد؛ سابقهٔ مالی و حسابرسی حفظ شد.\n'
+                      'فضای محلی آزادشده: ۰ بایت. پیام‌ها و فایل‌های سرور بله حذف نشده‌اند.')
+    ctx.route = 'filelist:0'
+    listing(ctx)
 
 
 def cleanup_preview(ctx, data):
@@ -145,8 +146,10 @@ def cleanup_done(ctx, data):
     else:
         deleted, archived = service.cleanup_reservations(ctx.session, ctx.config, ctx.user,
             data['before'], data.get('since'), data['fingerprint'])
-    ctx.respond(f'✅ پاک‌سازی انجام شد. {deleted} مورد قدیمی پاک و {archived} مورد بایگانی شدند؛ اطلاعات مهم حفظ شدند.\n'
-                'نسخهٔ پشتیبان تهیه شد. کاهش حجم فایل پایگاه داده تضمین نمی‌شود.', keyboard([('وضعیت پایگاه داده', 'database')]))
+    ctx.error_text = (f'✅ پاک‌سازی انجام شد. {deleted} مورد قدیمی پاک و {archived} مورد بایگانی شدند؛ اطلاعات مهم حفظ شدند.\n'
+                      'نسخهٔ پشتیبان تهیه شد. کاهش حجم فایل پایگاه داده تضمین نمی‌شود.')
+    ctx.route = 'database'
+    handle(ctx, 'database', None)
 
 
 def owner_choices(ctx):

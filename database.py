@@ -116,7 +116,7 @@ def seed(s, migrated):
         if not row.title:
             row.title = label(role)
             row.permissions = list(ROLE_PERMISSIONS[role])
-        if role == RoleName.SUPER_ADMIN and row.title == 'مدیر کل':
+        if role == RoleName.SUPER_ADMIN and row.title in {'مدیر کل', 'مدیر اصلی'}:
             row.title = label(role)
     for code in ('STUDENT', 'STAFF', 'FACULTY', 'OTHER', 'GUEST'):
         if not s.scalar(select(ReservationGroup).where(ReservationGroup.code == code)):

@@ -19,11 +19,11 @@ from permissions import (
     allowed,
     assign_role,
     effective_roles,
-    require, save_role, DELEGABLE,
+    require, save_role, DELEGABLE, role_removal_plan, remove_role,
 )
 from services import admin_service, reservation_service
 from services.common import clean, fmt, label, money, number, parse_date
-from services.user_service import manage_user, edit_profile, PROFILE_FIELDS
+from services.user_service import manage_user, edit_profile, PROFILE_FIELDS, user_removal_plan, remove_user
 from states import FORMS, Field, Form, start
 
 PERMISSION_LABELS = {
@@ -57,7 +57,9 @@ def edit_submit(ctx,data):
     target=ctx.session.get(User,data['user_id'])
     if not target: raise DomainError('کاربر پیدا نشد.')
     edit_profile(ctx.session,ctx.config,ctx.user,target,data['field'],data['value'])
-    ctx.respond('✅ مشخصات اصلاح شد؛ سوابق رزرو و مالی ثابت ماند.',keyboard(back=f'user:{target.id}'))
+    ctx.error_text = '✅ مشخصات اصلاح شد؛ سوابق رزرو و مالی ثابت ماند.'
+    ctx.route = f'user:{target.id}'
+    handle(ctx, ctx.route, None)
 
 
 def edit_fields(ctx):
@@ -89,6 +91,8 @@ def role_view(ctx,key):
         return
     buttons=[(('✅ ' if p in role.permissions else '▫️ ')+PERMISSION_LABELS[p],f'rperm:{key}:{p}') for p in sorted(DELEGABLE)]
     buttons += [('نام / وضعیت نقش',f'rename:{key}'),('کاربران نقش',f'roleusers:{key}:0')]
+    if key not in set(RoleName):
+        buttons.append(('🗑 حذف نقش', f'roledelete:{key}'))
     ctx.respond(f'🛡 {role.title} — {"فعال" if role.active else "غیرفعال"}\nهر دکمه مجوز همان عملیات را تغییر می‌دهد.',keyboard(buttons,'roles:0',columns=2))
 
 
@@ -117,6 +121,20 @@ def archive_unused(ctx,data):
     ctx.respond(f'{count} غذای بدون سابقه با تهیه پشتیبان آرشیو شد. هیچ رکوردی حذف نشد.',keyboard(back='foods:0'))
 
 
+def role_delete_done(ctx, data):
+    operation, count = remove_role(ctx.session, ctx.config, ctx.user, data['role_id'], data['fingerprint'])
+    ctx.error_text = f'✅ نقش {"بایگانی" if operation == "archive" else "حذف"} شد؛ دسترسی {count} کاربر از این نقش برداشته شد.'
+    ctx.route = 'roles:0'
+    extended(ctx, ['roles', '0'])
+
+
+def user_delete_done(ctx, data):
+    remove_user(ctx.session, ctx.config, ctx.user, data['user_id'], data['fingerprint'])
+    ctx.error_text = '✅ حساب غیرفعال و نقش‌های مدیریتی آن لغو شدند. اطلاعات هویتی، سوابق مالی و تیکت‌ها حفظ شدند.'
+    ctx.route = 'users:0'
+    handle(ctx, ctx.route, None)
+
+
 FORMS['user_search']=Form('جستجوی کاربر',(Field('query','نام، شماره دانشگاهی یا شناسه بله'),),user_search)
 FORMS['edit_profile']=Form('اصلاح مشخصات کاربر',edit_fields,edit_submit,Permission.USERS_EDIT)
 FORMS['role_definition']=Form('تعریف / ویرایش نقش',(Field('title','نام نقش',lambda v,c:clean(v,80,2)),
@@ -127,6 +145,8 @@ FORMS['group_definition']=Form('گروه رزروکننده',(
     Field('quota','سهمیه روزانه؛ صفر یعنی بدون سهمیه',lambda v,c:number(v,0,100)),
     Field('meals','وعده‌های مجاز',choices={'all':'همه وعده‌ها','BREAKFAST':'صبحانه','LUNCH':'ناهار','DINNER':'شام'})),group_submit,Permission.GROUPS)
 FORMS['archive_unused']=Form('آرشیو غذاهای بدون سابقه؛ ابتدا پشتیبان گرفته می‌شود',(),archive_unused,Permission.ROLES)
+FORMS['role_delete']=Form('⚠️ حذف نقش انتخاب‌شده تأیید می‌شود؟', (), role_delete_done, Permission.ROLES, confirm_label='✅ بله، انجام بده')
+FORMS['user_delete']=Form('⚠️ حذف دسترسی حساب تأیید می‌شود؟', (), user_delete_done, Permission.USERS, confirm_label='✅ بله، غیرفعال کن')
 
 
 def extended(ctx,parts):
@@ -164,6 +184,12 @@ def extended(ctx,parts):
     elif action in {'rolenew','rename'}:
         start(ctx,'role_definition',{'role_id':parts[1]} if len(parts)>1 else {})
     elif action=='roleview': role_view(ctx,parts[1])
+    elif action=='roledelete':
+        role, members, operation, stamp = role_removal_plan(ctx.session, ctx.config, ctx.user, parts[1])
+        start(ctx, 'role_delete', {'role_id':role.name, 'fingerprint':stamp,
+              'summary':f'نقش: {role.title}\nکاربران دارای نقش: {len(members)}\n'
+                        + ('نقش بایگانی و سوابق تیکت‌ها حفظ می‌شوند.' if operation == 'archive' else 'تعریف نقش حذف می‌شود.')
+                        + '\nاین نقش از کاربران برداشته می‌شود؛ سایر نقش‌هایشان حفظ می‌شوند.'})
     elif action=='rperm':
         require(ctx.session,ctx.config,ctx.user,Permission.ROLES)
         role=ctx.session.get(Role,parts[1]); permission=Permission(parts[2])
@@ -246,7 +272,9 @@ def complete_role(ctx, data):
         data["role"],
         data["grant"] == "true",
     )
-    ctx.respond("نقش کاربر به‌روزرسانی شد.", keyboard(back=f"user:{target.id}"))
+    ctx.error_text = '✅ نقش کاربر به‌روزرسانی شد.'
+    ctx.route = f'user:{target.id}'
+    handle(ctx, ctx.route, None)
 
 
 def complete_user(ctx, data):
@@ -254,7 +282,18 @@ def complete_user(ctx, data):
     if not target:
         raise DomainError("کاربر پیدا نشد.")
     manage_user(ctx.session, ctx.config, ctx.user, target, data["action"])
-    ctx.respond("وضعیت کاربر به‌روزرسانی شد.", keyboard(back=f"user:{target.id}"))
+    ctx.error_text = '✅ وضعیت کاربر به‌روزرسانی شد.'
+    ctx.route = f'user:{target.id}'
+    handle(ctx, ctx.route, None)
+
+
+def role_choices(ctx):
+    from models import Conversation
+    state = ctx.session.get(Conversation, ctx.user.id)
+    user_id = state.data['values']['user_id']
+    assigned = set(ctx.session.scalars(select(UserRole.role).where(UserRole.user_id == user_id)))
+    return {r.name:r.title for r in ctx.session.scalars(select(Role))
+            if (r.active or r.name in assigned) and r.name not in {'SUPER_ADMIN','STUDENT','STAFF','FACULTY','OTHER'}}
 
 
 def complete_setting(ctx, data):
@@ -319,7 +358,7 @@ FORMS["role"] = Form(
     "تخصیص / لغو نقش مدیریتی",
     (
         Field(
-            "role", "نقش", choices=lambda c: {r.name:r.title for r in c.session.scalars(select(Role).where(Role.active)) if r.name not in {"SUPER_ADMIN","STUDENT","STAFF","FACULTY","OTHER"}}
+            "role", "نقش", choices=role_choices
         ),
         Field(
             "grant", "این نقش اعطا شود؟ (خیر یعنی لغو نقش)", choices=("true", "false")
@@ -389,7 +428,7 @@ def handle(ctx, action, text):
         ).all()
         buttons = [("🔎 جستجوی کاربر", "usersearch")] + [
             (
-                f"{u.id}: {u.first_name or 'کاربر'} {u.last_name} — {'تأیید' if u.approved else 'منتظر تأیید'}",
+                f"{u.id}: {u.first_name or 'کاربر'} {u.last_name} — {'غیرفعال' if u.blocked else 'تأیید' if u.approved else 'منتظر تأیید'}",
                 f"user:{u.id}",
             )
             for u in rows[:10]
@@ -404,7 +443,7 @@ def handle(ctx, action, text):
         if not user:
             raise DomainError("کاربر پیدا نشد.")
         roles = "، ".join(
-            label(r) for r in effective_roles(ctx.session, ctx.config, user)
+            ctx.session.get(Role, r).title or label(r) for r in effective_roles(ctx.session, ctx.config, user)
         )
         ctx.respond(
             f"{user.first_name} {user.last_name}\nشناسه بله: {user.bale_id}\nشماره: {user.identity_number or 'ثبت نشده'}\n"
@@ -417,18 +456,32 @@ def handle(ctx, action, text):
                     )] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
                     *([("تخصیص / لغو نقش", f"role:{user.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.ROLES) else []),
                     *([("✏️ ویرایش مشخصات", f"edituser:{user.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS_EDIT) else []),
+                    *([('🗑 حذف امن حساب', f'userdelete:{user.id}')] if not user.blocked and user.id != ctx.user.id
+                       and user.bale_id not in ctx.config.super_admin_ids and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
                 ],
                 "users:0",
             ),
         )
+    elif parts[0] == 'userdelete':
+        target, roles, counts, stamp = user_removal_plan(ctx.session, ctx.config, ctx.user, number(parts[1], 1))
+        start(ctx, 'user_delete', {'user_id':target.id, 'fingerprint':stamp,
+              'summary':f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\nشماره دانشگاهی: {target.identity_number or "ثبت نشده"}\n'
+                        f'نقش‌ها: {"، ".join(title for _, title in roles) or "ندارد"}\n'
+                        f'رزروها: {counts["reservations"]} | پرداخت‌ها: {counts["payments"]} | تیکت‌ها: {counts["tickets"]}\n'
+                        'حساب غیرفعال و نقش‌های آن برداشته می‌شوند؛ هویت و تمام سوابق حفظ می‌شوند.'})
     elif parts[0] in {"ua", "role"}:
+        target = ctx.session.get(User, number(parts[1], 1))
+        if not target:
+            raise DomainError('کاربر پیدا نشد.')
         start(
             ctx,
             "role" if parts[0] == "role" else "user_action",
             {
                 "user_id": number(parts[1], 1),
                 "action": parts[2] if len(parts) > 2 else "role",
-                "summary": f"کاربر شماره {number(parts[1], 1)}",
+                "summary": f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\n'
+                           + ('ادمین اصلی از تنظیمات امن سرور تعیین می‌شود؛ این فرم فقط سایر نقش‌ها را تغییر می‌دهد.'
+                              if target.bale_id in ctx.config.super_admin_ids else ''),
             },
         )
     elif parts[0] == "settings":

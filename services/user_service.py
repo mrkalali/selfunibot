@@ -1,7 +1,7 @@
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from database import enqueue, get_setting
-from models import Gender, RoleName, User, ReservationGroup
+from models import Gender, RoleName, User, ReservationGroup, UserRole, Role, Reservation, Payment, Ticket
 from permissions import CATEGORIES, DomainError, Permission, audit, require
 from services.common import clean, identity, phone
 
@@ -81,7 +81,9 @@ def manage_user(session, config, actor, target, action):
     if action not in {"approve", "block", "unblock"}:
         raise DomainError("عملیات نامعتبر است.")
     if target.bale_id in config.super_admin_ids and action == "block":
-        raise DomainError("غیرفعال‌کردن مدیر کل از این بخش مجاز نیست.")
+        raise DomainError("ادمین اصلیِ سرور فقط از تنظیمات امن سرور قابل تغییر است؛ آخرین ادمین باید فعال بماند.")
+    if target.id == actor.id and action == 'block':
+        raise DomainError('برای جلوگیری از قطع دسترسی، حساب خود را غیرفعال نکنید.')
     if action == "approve":
         if not target.registered:
             raise DomainError("ثبت‌نام کاربر هنوز تکمیل نشده است.")
@@ -98,3 +100,43 @@ def manage_user(session, config, actor, target, action):
             "unblock": "حساب شما دوباره فعال شد.",
         }[action],
     )
+
+
+def user_removal_plan(session, config, actor, user_id):
+    require(session, config, actor, Permission.USERS)
+    from services.storage_service import fingerprint
+    target = session.get(User, user_id)
+    if not target or target.blocked:
+        raise DomainError('کاربر پیدا نشد یا قبلاً غیرفعال شده است.')
+    if target.id == actor.id or target.bale_id in config.super_admin_ids:
+        raise DomainError('حساب خودتان و ادمین اصلیِ تنظیم‌شده در سرور از این بخش حذف نمی‌شوند.')
+    roles = list(session.execute(select(Role.name, Role.title).join(UserRole).where(UserRole.user_id == user_id).order_by(Role.name)))
+    if roles:
+        require(session, config, actor, Permission.ROLES)
+    counts = {key:session.scalar(select(func.count()).select_from(model).where(model.user_id == user_id))
+              for key, model in (('reservations', Reservation), ('payments', Payment), ('tickets', Ticket))}
+    stamp = fingerprint((target.id, target.bale_id, target.first_name, target.last_name, target.identity_number,
+                         target.blocked, target.registered, [tuple(r) for r in roles], counts))
+    return target, roles, counts, stamp
+
+
+def remove_user(session, config, actor, user_id, expected):
+    """Deactivate rather than erase identities referenced by financial/audit history."""
+    from models import Conversation, Navigation
+    from services.storage_service import backup_before_cleanup
+    target, _, _, stamp = user_removal_plan(session, config, actor, user_id)
+    if stamp != expected:
+        raise DomainError('اطلاعات یا سوابق کاربر تغییر کرده است؛ دوباره تأیید کنید.')
+    backup_before_cleanup(session)
+    for assignment in session.scalars(select(UserRole).where(UserRole.user_id == target.id)):
+        audit(session, actor, 'role_revoked', f'{target.id}:{assignment.role}')
+        session.delete(assignment)
+    state = session.get(Conversation, target.id)
+    if state:
+        session.delete(state)
+    nav = session.get(Navigation, target.id)
+    if nav:
+        nav.view, nav.history = {}, []
+    target.blocked = True
+    audit(session, actor, 'user_deactivated', target.id)
+    session.flush()

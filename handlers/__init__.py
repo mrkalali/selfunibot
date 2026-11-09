@@ -90,6 +90,11 @@ def audit_label(action):
     labels = {
         "role_granted": "اعطای نقش",
         "role_revoked": "لغو نقش",
+        "role_deleted": "حذف نقش",
+        "role_archived": "بایگانی نقش",
+        "user_deactivated": "حذف امن دسترسی حساب",
+        "food_deleted": "حذف غذا",
+        "food_archived": "بایگانی غذا",
         "food_saved": "ذخیره غذا",
         "menu_saved": "ذخیره منو",
         "card_configured": "تنظیم کارت",
