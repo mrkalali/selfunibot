@@ -54,8 +54,9 @@ def complete_reserve(ctx, data):
 
 
 def complete_cancel(ctx, data):
-    service.cancel(ctx.session, ctx.config, ctx.user, data["reservation_id"])
-    show_reservation(ctx, data["reservation_id"])
+    row=service.cancel(ctx.session, ctx.config, ctx.user, data["reservation_id"],notify=False)
+    ctx.respond('✅ رزرو شما لغو شد.\nواریزهای قبلی و سوابق مالی حفظ شده‌اند؛ بازپرداخت خودکار نیست.\n'
+        +reservation_text(ctx,row),keyboard([('🍽 رزرو غذا','menu:dates:0'),('📋 رزروهای من','mine:0')]))
 
 
 def complete_collect(ctx, data):

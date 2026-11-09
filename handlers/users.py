@@ -60,8 +60,14 @@ def home(ctx):
     ]
     if allowed(ctx.session, ctx.config, ctx.user, Permission.ADMIN):
         buttons.append(("مدیریت", "admin"))
+    welcome='👋 خوش آمدید'
+    if ctx.user.registered:
+        from bale_api import plain_text
+        name=(ctx.user.first_name or '').strip()
+        if 1 <= len(name) <= 80 and all(ord(c)>=32 for c in name):
+            welcome += '، ' + plain_text(name)
     ctx.respond(
-        "🏠 سلف دانشگاه\n👋 خوش آمدید\n⏰ رزرو فقط تا ساعت ۲۳ روز قبل؛ مبالغ به ریال.",
+        f"🏠 سلف دانشگاه\n{welcome}\n⏰ رزرو فقط تا ساعت ۲۳ روز قبل؛ مبالغ به ریال.",
         keyboard(buttons, home=False, columns=2),
     )
 

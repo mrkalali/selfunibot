@@ -108,10 +108,12 @@ def receive_image(ctx, image):
         **{k: image.get(k) for k in ('file_name', 'mime_type', 'file_size')},
         kind=image.get('kind', 'photo'),
         description=caption[:800] or None,
+        analysis=image.get('analysis'),
     )
     clear(ctx)
+    from services.receipt_ocr import message
     ctx.respond(
-        f"✅ رسید پرداخت {p.id} در صف بررسی ثبت شد.\nترتیب ارسال رسید، تأیید پرداخت یا ظرفیت نهایی را تضمین نمی‌کند.",
+        f"⏳ رسید پرداخت {p.id} در صف بررسی ثبت شد.\n" + message(ctx.session.get(Receipt,p.id).analysis),
         keyboard(back=f"rv:{p.reservation_id}"),
     )
 
@@ -162,7 +164,7 @@ def show_review(ctx, payment_id):
         else "نمایش غیرفعال است"
     )
     content = (
-        f"رسید {p.id} | جایگاه صف: {position if p.status == PS.SUBMITTED else 'بررسی‌شده'}\n"
+        f"رسید {p.id} | رزرو {r.id} | جایگاه صف: {position if p.status == PS.SUBMITTED else 'بررسی‌شده'}\n"
         f"{u.first_name} {u.last_name}\nگروه: {r.group_name or label(r.category)} | جنسیت: {gender}\n"
         f"شماره دانشجویی/پرسنلی: {u.identity_number}\nغذا: {r.food_name or ctx.session.get(Food, m.food_id).name}\n"
         f"{fmt(m.meal_date, ctx.config.tz)} — {label(m.meal)}\n{money(p.expected_amount)}\n"
@@ -188,6 +190,16 @@ def show_review(ctx, payment_id):
     if receipt and receipt.kind == 'text':
         content += f'\nرسید متنی | مبلغ اظهارشده: {money(receipt.paid_amount)}\nتاریخ پرداخت: {fmt(receipt.paid_on, ctx.config.tz)}\n{receipt.description or ""}'
         content += '\n⚠️ اعلام کاربر است، نه تأیید بانک. فقط پس از تطبیق مستقل تأیید کنید؛ در صورت نامشخص بودن، در صف بررسی بماند.'
+    elif receipt:
+        analysis=receipt.analysis or {}
+        labels={'match':'مبلغ مطابق؛ انتقال تأیید نشده','mismatch':'مغایرت مبلغ؛ بررسی/اصلاح لازم',
+                'ambiguous':'چند مبلغ یا واحد مبهم','low_confidence':'اطمینان OCR ناکافی',
+                'unreadable':'مبلغ ناخوانا','unavailable':'OCR در دسترس نیست'}
+        amount=analysis.get('amount')
+        content += f'\nمبلغ OCR: {money(amount) if type(amount) is int else "نامشخص"}\nوضعیت OCR: {labels.get(analysis.get("status"),"بررسی دستی لازم")}\nاطمینان OCR: {analysis.get("confidence") if analysis.get("confidence") is not None else "نامشخص"}'
+        if 'destination_mismatch' in analysis.get('flags',[]):
+            content += '\n⚠️ شماره کارت مقصد تشخیص‌داده‌شده با کارت نمایش‌داده‌شدهٔ پرداخت متفاوت است.'
+        content += '\nتصویر و OCR اثبات واریز یا اصالت تصویر نیست؛ حساب بانکی را مستقل بررسی کنید.'
     if receipt and receipt.deleted_at:
         content += f'\nپیوست/توضیحات رسید در {fmt(receipt.deleted_at, ctx.config.tz)} حذف شده؛ سابقه مالی محفوظ است.'
     elif p.receipt_file_id:
@@ -203,8 +215,14 @@ def handle(ctx, action, text):
     parts = action.split(":") if action else []
     if not parts:
         return False
+    if parts[0] in {'pay','upload','textreceipt'}:
+        try:
+            p, r = service.eligible_payment(ctx.session,ctx.user,number(parts[1],1))
+        except DomainError as error:
+            clear(ctx)
+            ctx.respond(str(error),keyboard([('📋 رزروهای من','mine:0'),('🍽 رزرو غذا','menu:dates:0'),('🎫 پشتیبانی مالی','tickets:own:0')]))
+            return True
     if parts[0] == "pay":
-        p, r = service.eligible_payment(ctx.session, ctx.user, number(parts[1], 1))
         card = SimpleNamespace(**p.card_snapshot) if p.card_snapshot else ctx.session.get(PaymentCard, p.card_id)
         ctx.respond(
             card_text(card, p.expected_amount)
@@ -212,7 +230,6 @@ def handle(ctx, action, text):
             keyboard([("📷 ارسال تصویر رسید", f"upload:{p.id}"), ('📝 ثبت پرداخت بدون تصویر', f'textreceipt:{p.id}')], f"rv:{r.id}"),
         )
     elif parts[0] == "upload":
-        p, r = service.eligible_payment(ctx.session, ctx.user, number(parts[1], 1))
         clear(ctx)
         ctx.session.add(
             Conversation(
@@ -228,7 +245,6 @@ def handle(ctx, action, text):
             keyboard([("❌ انصراف", "cancel")], f"rv:{r.id}"),
         )
     elif parts[0] == 'textreceipt':
-        p, r = service.eligible_payment(ctx.session, ctx.user, number(parts[1], 1))
         start(ctx, 'text_receipt', {'payment_id':p.id, 'paid_on':today().isoformat()}, ready=True)
     elif parts[0] == "queue":
         offset = number(parts[1])

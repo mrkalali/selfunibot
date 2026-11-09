@@ -119,7 +119,7 @@ def test_secure_receipt_download_hash():
         "../receipt",
         "/root/receipt",
         "a/%2e%2e/file",
-        "a?token=x",
+        "https://tapi.bale.ai.evil.test/file/bot123:test/photo",
     ],
 )
 def test_receipt_path_restricted_to_bale(path):

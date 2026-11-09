@@ -266,6 +266,7 @@ class Receipt(Base):
     paid_amount: Mapped[int | None] = mapped_column(Integer)
     paid_on: Mapped[date | None] = mapped_column(Date)
     description: Mapped[str | None] = mapped_column(String(800))
+    analysis: Mapped[dict | None] = mapped_column(JSON)
     deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     __table_args__ = (

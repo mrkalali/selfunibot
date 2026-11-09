@@ -23,21 +23,23 @@ def upgrade(engine):
     if 'settings' in tables:
         with engine.connect() as conn:
             version = conn.exec_driver_sql("SELECT value FROM settings WHERE key='schema_version'").scalar()
-        if version is not None and int(version) == 4:
+        if version is not None and int(version) == 5:
             return False
-        if version is not None and int(version) in {2, 3} and engine.url.database != ':memory:':
+        if version is not None and int(version) in {2, 3, 4} and engine.url.database != ':memory:':
             backup(engine.url.database)
-    migrated = upgrade_v2(engine) if str(version) != '3' else False
+    migrated = upgrade_v2(engine) if str(version) not in {'3','4'} else False
     # V4 only adds receipt metadata and archive markers; existing IDs stay intact.
     with engine.begin() as conn:
         conn.exec_driver_sql('BEGIN IMMEDIATE')
         Base.metadata.create_all(conn)
+        if 'analysis' not in {c['name'] for c in inspect(conn).get_columns('receipts')}:
+            conn.exec_driver_sql('ALTER TABLE receipts ADD COLUMN analysis JSON')
         conn.exec_driver_sql("""INSERT INTO receipts(payment_id,kind)
             SELECT id,'photo' FROM payments WHERE receipt_file_id IS NOT NULL
             AND id NOT IN (SELECT payment_id FROM receipts)""")
-        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','4')")
+        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','5')")
         # Legacy UI edits have no page token and must not replace a newer menu.
-        if str(version) != '3':
+        if str(version) not in {'3','4'}:
             conn.exec_driver_sql("UPDATE outbox SET failed=1 WHERE method='editMessageText' AND sent_at IS NULL")
     return migrated
 

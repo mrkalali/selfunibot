@@ -49,22 +49,25 @@ def eligible_payment(session, user, payment_id, now=None):
         raise DomainError("پرداخت پیدا نشد یا متعلق به شما نیست.")
     reservation = owned(session, user, payment.reservation_id)
     menu = session.get(MealMenu, reservation.menu_id)
+    if reservation.status == RS.CANCELLED:
+        raise DomainError('رزرو شما لغو شده است؛ واریز احتمالی را از پشتیبانی مالی پیگیری کنید یا رزرو جدید بسازید.')
+    if payment.status == PS.SUBMITTED:
+        raise DomainError('⏳ رسید شما ثبت شده و در انتظار بررسی مدیر مالی است.')
+    if payment.status == PS.APPROVED:
+        raise DomainError('پرداخت قبلاً توسط مدیر مالی تأیید شده است؛ وضعیت رزرو را از «رزروهای من» ببینید.')
     if now >= deadline(menu.meal_date):
         raise DomainError('مهلت ارسال رسید ساعت ۲۳ روز قبل پایان یافته است؛ واریز انجام‌شده را با تیکت مالی پیگیری کنید.')
-    if (
-        payment.status != PS.PENDING
-        or reservation.status != RS.PENDING_PAYMENT
-        or reservation.hold_expires_at is None
-        or reservation.hold_expires_at <= now
-    ):
-        raise DomainError("مهلت یا وضعیت این پرداخت برای ارسال رسید مجاز نیست.")
+    if reservation.status == RS.EXPIRED or (reservation.hold_expires_at and reservation.hold_expires_at <= now):
+        raise DomainError('مهلت نگهداری ظرفیت پایان یافته است؛ از «رزرو غذا» رزرو جدید بسازید. واریز قبلی را با پشتیبانی مالی پیگیری کنید.')
+    if payment.status != PS.PENDING or reservation.status != RS.PENDING_PAYMENT or reservation.hold_expires_at is None:
+        raise DomainError('این تلاش پرداخت قابل ارسال نیست؛ آخرین وضعیت را از «رزروهای من» باز کنید.')
     return payment, reservation
 
 
 def submit_receipt(
     session, config, user, payment_id, file_id, digest, tracking=None, now=None,
     *, kind='photo', file_name=None, mime_type=None, file_size=None,
-    paid_amount=None, paid_on=None, description=None,
+    paid_amount=None, paid_on=None, description=None, analysis=None,
 ):
     now = now or utcnow()
     payment, reservation = eligible_payment(session, user, payment_id, now)
@@ -88,7 +91,16 @@ def submit_receipt(
             raise DomainError('این شماره پیگیری قبلاً برای شما ثبت شده است؛ وضعیت پرداخت قبلی را بررسی کنید.')
     if file_size is not None and (type(file_size) is not int or not 0 <= file_size <= config.receipt_max_bytes):
         raise DomainError('حجم فایل معتبر نیست.')
-    session.add(Receipt(payment_id=payment.id, kind=kind,
+    from services.receipt_ocr import assess
+    card = payment.card_snapshot or {'number':session.get(PaymentCard,payment.card_id).number}
+    analysis = assess(analysis,payment.expected_amount,card.get('number')) if kind!='text' else None
+    if analysis is not None:
+        conditions=[Payment.receipt_hash==digest]
+        if tracking:
+            conditions.append(Payment.tracking_number==tracking)
+        if session.scalar(select(Payment.id).where(Payment.id!=payment.id,or_(*conditions)).limit(1)):
+            analysis['flags'].append('duplicate_evidence')
+    session.add(Receipt(payment_id=payment.id, kind=kind, analysis=analysis,
         file_name=clean(file_name, 255) if file_name else None,
         mime_type=clean(mime_type, 80) if mime_type else None, file_size=file_size,
         paid_amount=paid_amount, paid_on=paid_on,

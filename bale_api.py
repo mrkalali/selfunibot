@@ -6,7 +6,10 @@ No Telegram library, guessed fields, public file URLs, or API payload logging.
 import hashlib
 import re
 import warnings
+import asyncio
+import logging
 from io import BytesIO
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 from PIL import Image, UnidentifiedImageError
@@ -22,6 +25,14 @@ class BaleError(Exception):
         self.unchanged = unchanged
         self.ambiguous = ambiguous
         self.unsupported = unsupported
+
+
+class ReceiptDigest(str):
+    """Backward-compatible digest with locally extracted, untrusted OCR facts."""
+    def __new__(cls, digest, analysis):
+        value = super().__new__(cls,digest)
+        value.analysis = analysis
+        return value
 
 
 def plain_text(value):
@@ -88,6 +99,31 @@ class BaleClient:
     async def close(self):
         await self.http.aclose()
 
+    def file_url(self, path):
+        # getFile returns a remote resource, not an OS path. Permit normal URL
+        # encoding/Unicode; never forward the bot token to another origin.
+        try:
+            if not isinstance(path,str) or not path or len(path)>4096 or any(ord(c)<32 for c in path) or '\\' in path:
+                raise ValueError
+            parts=urlsplit(path)
+            if parts.scheme or parts.netloc or path.startswith('/'):
+                if not path.startswith(self._files):
+                    raise ValueError
+                path=path[len(self._files):]
+                parts=urlsplit(path)
+            if parts.fragment or parts.scheme or parts.netloc:
+                raise ValueError
+            decoded=parts.path
+            for _ in range(3):
+                decoded=unquote(decoded)
+            if not decoded or decoded.startswith('/') or '\\' in decoded or any(ord(c)<32 for c in decoded) or any(p in {'.','..'} for p in decoded.split('/')):
+                raise ValueError
+            encoded=quote(decoded,safe='/~!$&\'()*+,;=:@-._')
+            return self._files+encoded+('?' + parts.query if parts.query else '')
+        except (ValueError, TypeError):
+            logging.getLogger(__name__).warning('receipt_file_path_rejected')
+            raise DomainError('بله نشانی دانلود قابل‌استفاده‌ای برنگرداند؛ دوباره ارسال کنید یا از اعلام پرداخت بدون تصویر استفاده کنید.') from None
+
     async def call(self, method, **payload):
         if method not in self.METHODS:
             raise ValueError("Unsupported Bale method")
@@ -128,21 +164,13 @@ class BaleClient:
         info = await self.call("getFile", file_id=file_id)
         if not isinstance(info, dict):
             raise BaleError()
-        path = info.get("file_path", "")
-        if (
-            not isinstance(path, str)
-            or not re.fullmatch(r"[A-Za-z0-9_./-]+", path)
-            or path.startswith("/")
-            or ".." in path
-        ):
-            raise DomainError(
-                "مسیر فایل دریافتی از بله معتبر نیست؛ تصویر را دوباره ارسال کنید."
-            )
-        if info.get("file_size", 0) > limit:
+        url = self.file_url(info.get('file_path'))
+        size=info.get('file_size',0)
+        if type(size) is not int or size<0 or size > limit:
             raise DomainError("حجم تصویر رسید باید حداکثر ۵ مگابایت باشد.")
         data = bytearray()
         try:
-            async with self.http.stream("GET", self._files + path) as response:
+            async with self.http.stream("GET", url) as response:
                 if not response.is_success:
                     raise BaleError(response.status_code)
                 async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
@@ -176,4 +204,6 @@ class BaleClient:
             raise DomainError(
                 "تصویر خراب یا پشتیبانی‌نشده است؛ JPG، PNG یا WEBP تک‌تصویری (حداکثر ۲۰ میلیون پیکسل) بفرستید."
             ) from None
-        return hashlib.sha256(data).hexdigest()
+        from services.receipt_ocr import read_image
+        analysis = await asyncio.to_thread(read_image, bytes(data))
+        return ReceiptDigest(hashlib.sha256(data).hexdigest(),analysis)

@@ -107,7 +107,7 @@ def seed(s, migrated):
     from services.common import label
     version = s.get(Setting, "schema_version")
     if not version:
-        s.add(Setting(key="schema_version", value=4))
+        s.add(Setting(key="schema_version", value=5))
     for role in RoleName:
         row = s.get(Role, role)
         if row is None:

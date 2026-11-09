@@ -108,8 +108,7 @@ def test_cancel_expire_release_once_and_deadlines(env):
         with pytest.raises(DomainError):
             svc.cancel(s, env.cfg, actor(s, env), row.id, now=menu.cancel_until)
         svc.cancel(s, env.cfg, actor(s, env), row.id)
-        with pytest.raises(DomainError):
-            svc.cancel(s, env.cfg, actor(s, env), row.id)
+        assert svc.cancel(s, env.cfg, actor(s, env), row.id).status == RS.CANCELLED
         assert menu.reserved_count == 0
 
 

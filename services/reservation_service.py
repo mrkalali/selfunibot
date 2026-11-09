@@ -288,13 +288,15 @@ def owned(session, user, reservation_id):
     return row
 
 
-def cancel(session, config, actor, reservation_id, *, administrative=False, now=None):
+def cancel(session, config, actor, reservation_id, *, administrative=False, now=None, notify=True):
     now = now or utcnow()
     if administrative:
         require(session, config, actor, Permission.RESERVATIONS)
         row = session.get(Reservation, reservation_id)
     else:
         row = owned(session, actor, reservation_id)
+    if row and row.status == RS.CANCELLED:
+        return row
     if not row or row.status not in (*HELD, RS.CONFIRMED):
         raise DomainError("این رزرو قابل لغو نیست.")
     menu = session.get(MealMenu, row.menu_id)
@@ -311,12 +313,13 @@ def cancel(session, config, actor, reservation_id, *, administrative=False, now=
             payment.status = PaymentStatus.CANCELLED
     if administrative:
         audit(session, actor, "reservation_cancelled", row.id)
-    enqueue(
-        session,
-        session.get(User, row.user_id).chat_id,
-        f"رزرو {row.id} لغو شد. بازپرداخت خودکار نیست؛ واریزهای انجام‌شده با واحد مالی پیگیری می‌شوند.",
-        open_action=f'rv:{row.id}', dedupe=f'cancel:{row.id}',
-    )
+    if notify:
+        enqueue(
+            session, session.get(User, row.user_id).chat_id,
+            f"رزرو {row.id} لغو شد. بازپرداخت خودکار نیست؛ واریزهای انجام‌شده با واحد مالی پیگیری می‌شوند.",
+            open_action=f'rv:{row.id}', dedupe=f'cancel:{row.id}',
+        )
+    return row
 
 
 def collect(session, config, actor, reservation_id, *, staff=False, now=None):

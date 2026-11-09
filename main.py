@@ -119,6 +119,7 @@ class Application:
                 image = {
                     **attachment,
                     "hash": digest,
+                    "analysis": getattr(digest,'analysis',{'status':'unavailable','amount':None,'confidence':None,'cards':[]}),
                     "description": event["message"].get("caption"),
                 }
             except DomainError as error:
