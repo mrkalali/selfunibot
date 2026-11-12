@@ -108,6 +108,21 @@ def export(ctx, day):
     ctx.respond(f'خروجی {len(rows)} رزرو در صف ارسال قرار گرفت.', keyboard(day_buttons('reservations',day)))
 
 
+def range_report(ctx, first, last):
+    users, count = service.reservation_range(ctx.session, ctx.config, ctx.user, first, last)
+    ctx.guard, ctx.route = Permission.RESERVATIONS, f'reservationrangeview:{first}:{last}'
+    ctx.respond(f'📊 گزارش رزرو در بازه زمانی\nاز {date_label(parse_date(first))} تا {date_label(parse_date(last))}\n'
+                f'کاربران یکتا: {users}\nرزروهای معتبر: {count}\nرزرو لغوشده و منقضی‌شده محاسبه نشده است.'
+                + ('\nدر این بازه رزرو معتبری وجود ندارد.' if not count else ''),
+                keyboard([('انتخاب بازه دیگر', 'reservationrange')]))
+
+
+FORMS['reservation_range'] = Form('📊 گزارش رزرو در بازه زمانی', (
+    Field('first', '📅 تاریخ شروع', lambda v,c:parse_date(v).isoformat(), kind='date'),
+    Field('last', '📅 تاریخ پایان', lambda v,c:parse_date(v).isoformat(), kind='date'),
+), lambda c,d:range_report(c,d['first'],d['last']), Permission.RESERVATIONS)
+
+
 for kind in ('food','reservations'):
     FORMS[f'report_{kind}'] = Form('تاریخ گزارش',
         (Field('day','📅 انتخاب تاریخ',lambda v,c:parse_date(v).isoformat(),kind='date'),),
@@ -118,7 +133,11 @@ def handle(ctx, action, text):
     parts = action.split(':') if action else []
     if not parts:
         return False
-    if parts[0] == 'reportdates':
+    if parts[0] == 'reservationrange':
+        start(ctx, 'reservation_range')
+    elif parts[0] == 'reservationrangeview':
+        range_report(ctx, parts[1], parts[2])
+    elif parts[0] == 'reportdates':
         dates(ctx,parts[1],number(parts[2]))
     elif parts[0] == 'reportcustom':
         permission(parts[1])

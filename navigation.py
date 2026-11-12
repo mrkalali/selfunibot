@@ -20,7 +20,7 @@ READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'min
     'rv', 'foods', 'menus', 'weekedit', 'week', 'mday', 'menuedit', 'pay', 'queue',
     'review', 'cards', 'mypayments', 'history', 'refunds', 'tickets', 'ticket',
     'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers', 'managerusers',
-    'kitchen', 'users', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery',
+    'kitchen', 'users', 'pendingusers', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery', 'reservationrangeview',
     'filelist', 'filemanager', 'filedates', 'storage', 'database', 'cleanperiods',
     'reportdates', 'foodreport', 'reservationreport'})
 
@@ -119,11 +119,14 @@ def resolve(ctx, data):
             from services.ticket_service import accessible
             accessible(ctx.session,ctx.config,ctx.user,job.ticket_id)
         action = job.payload.get('_open')
-        if not action or action.split(':')[0] not in {'ticket','rv','mine','home','storage'}:
+        if not action or action.split(':')[0] not in {'ticket','rv','mine','home','storage','pendingusers'}:
             raise DomainError(STALE)
         if action == 'storage':
             from permissions import Permission
             require(ctx.session, ctx.config, ctx.user, Permission.SETTINGS)
+        if action == 'pendingusers:0':
+            from permissions import Permission
+            require(ctx.session, ctx.config, ctx.user, Permission.USERS)
         return action
     row = get(ctx)
     if row.updated_at + TTL <= utcnow():

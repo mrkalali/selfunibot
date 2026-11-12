@@ -221,7 +221,7 @@ def test_v4_upgrade_preserves_receipt_and_financial_history(env):
         conn.exec_driver_sql("UPDATE settings SET value='4' WHERE key='schema_version'")
     env.db.initialize();env.db.initialize()
     with env.db.transaction() as s:
-        assert s.get(Setting,'schema_version').value==5
+        assert s.get(Setting,'schema_version').value==6
         assert s.get(Payment,pid).receipt_file_id=='bale-file' and s.get(Receipt,pid).analysis is None
         assert not s.execute(text('PRAGMA foreign_key_check')).all()
     assert len(list((Path(env.db.engine.url.database).parent/'backups').glob('*.db')))==1

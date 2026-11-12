@@ -11,8 +11,7 @@ from states import FORMS, Field, Form, clear, start
 def complete_registration(ctx, data):
     register(ctx.session, ctx.config, ctx.user, data)
     ctx.respond(
-        "✅ اطلاعات شما ذخیره شد."
-        + (" ثبت‌نام در انتظار تأیید مدیر است." if not ctx.user.approved else ""),
+        "ثبت‌نام شما انجام شد. حساب شما در انتظار تأیید مدیر کل است.",
         keyboard(),
     )
 
@@ -60,6 +59,9 @@ def home(ctx):
     ]
     if allowed(ctx.session, ctx.config, ctx.user, Permission.ADMIN):
         buttons.append(("مدیریت", "admin"))
+    elif ctx.user.registered and not ctx.user.approved:
+        ctx.respond('حساب شما در انتظار تأیید مدیر کل است.', keyboard([('👤 وضعیت پروفایل', 'profile')], home=False))
+        return
     welcome='👋 خوش آمدید'
     if ctx.user.registered:
         from bale_api import plain_text

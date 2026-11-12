@@ -65,6 +65,10 @@ def dispatch(ctx, *, action=None, text=None, image=None):
     ctx.route = action if action and action.split(':')[0] in navigation.READ_ROUTES else None
     if users.handle(ctx, action, text):
         return
+    if ctx.user.registered and not ctx.user.approved:
+        from permissions import allowed, Permission, require_registered
+        if not allowed(ctx.session, ctx.config, ctx.user, Permission.ADMIN):
+            require_registered(ctx.user)
     if text == "/admin":
         states.clear(ctx)
         admin.dashboard(ctx)
@@ -108,6 +112,7 @@ def audit_label(action):
         "payment_reject": "رد رسید",
         "payment_correct": "درخواست اصلاح رسید",
         "user_approve": "تأیید ثبت‌نام",
+        "user_reject": "رد ثبت‌نام",
         "user_block": "غیرفعال‌سازی کاربر",
         "user_unblock": "فعال‌سازی کاربر",
         "ticket_closed": "بستن تیکت",

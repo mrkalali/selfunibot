@@ -117,12 +117,13 @@ def test_multiple_policy_and_db_persistence(env):
         put_setting(s, "allow_multiple_reservations", True)
         s.flush()
         svc.reserve(s, env.cfg, actor(s, env), env.menu_id)
-        svc.reserve(s, env.cfg, actor(s, env), env.menu_id)
+        with pytest.raises(DomainError, match='برای این روز قبلاً'):
+            svc.reserve(s, env.cfg, actor(s, env), env.menu_id)
     reopened = Database(env.cfg)
     reopened.initialize()
     with reopened.transaction() as s:
-        assert s.scalar(select(func.count()).select_from(Reservation)) == 2
-        assert s.get(MealMenu, env.menu_id).reserved_count == 2
+        assert s.scalar(select(func.count()).select_from(Reservation)) == 1
+        assert s.get(MealMenu, env.menu_id).reserved_count == 1
     reopened.engine.dispose()
 
 

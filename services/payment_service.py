@@ -187,10 +187,8 @@ def review(
                 and now < deadline(menu.meal_date)
                 and menu.active
             ):
-                multiple = get_setting(session, config, "allow_multiple_reservations")
                 if menu.reserved_count >= menu.capacity or (
-                    not multiple
-                    and duplicate_active(
+                    duplicate_active(
                         session, reservation.user_id, menu, reservation.id
                     )
                 ):
@@ -198,11 +196,7 @@ def review(
                         "ظرفیت آزاد یا امکان رزرو مجدد وجود ندارد؛ پس از بررسی واریز، گزینه بازپرداخت را انتخاب کنید."
                     )
                 menu.reserved_count += 1
-                reservation.active_slot = (
-                    None
-                    if multiple
-                    else f"{reservation.user_id}:{menu.meal_date}:{menu.meal}"
-                )
+                reservation.active_slot = f"{reservation.user_id}:{menu.meal_date}"
             elif reservation.status != RS.PAYMENT_REVIEW or now >= menu.collection_end:
                 raise DomainError(
                     "این رزرو قابل تأیید نیست؛ واریز احتمالی را با گزینه بازپرداخت پیگیری کنید."

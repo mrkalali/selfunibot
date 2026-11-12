@@ -89,7 +89,7 @@ def allowed(session, config, user, permission):
     if permission in {Permission.ROLES, Permission.GROUPS, Permission.SETTINGS, Permission.BROADCAST}:
         return False
     if permission == Permission.SELF_SERVICE:
-        return user.registered and not user.blocked
+        return user.registered and user.approved and not user.blocked
     permissions = {p for r in roles for p in session.get(Role, r).permissions}
     return bool(permissions) if permission == Permission.ADMIN else permission in permissions
 

@@ -245,6 +245,8 @@ def dashboard(ctx):
         (Permission.MENU,'🍽 غذاها','foods:0'),(Permission.MENU,'📅 منوی هفتگی','weekedit:0'),
         (Permission.RESERVATIONS,'📋 رزروها و تحویل','reservations:0'),
         (Permission.RESERVATIONS,'📋 گزارش رزروها','reportdates:reservations:0'),
+        (Permission.RESERVATIONS,'📊 گزارش رزرو در بازه زمانی','reservationrange'),
+        (Permission.USERS,'👥 کاربران در انتظار تأیید','pendingusers:0'),
         (Permission.USERS,'👥 کاربران','users:0'), (Permission.USERS_EDIT,'✏️ اصلاح مشخصات','users:0'),
         (Permission.ROLES,'🛡 نقش‌ها','roles:0'),(Permission.GROUPS,'👥 گروه‌های رزروکننده','groups:0'),
         (Permission.PAYMENTS,'💳 مالی','financial'), (Permission.CARDS,'💳 کارت‌ها','cards:0'),
@@ -449,11 +451,17 @@ def handle(ctx, action, text):
         kitchen(ctx, today())
     elif parts[0] in {"kitchendate", "finance", "broadcast"}:
         start(ctx, {"kitchendate": "kitchen_date"}.get(parts[0], parts[0]))
-    elif parts[0] == "users":
+    elif parts[0] in {'users', 'pendingusers'}:
         require_user_view(ctx)
+        if parts[0] == 'pendingusers':
+            require(ctx.session, ctx.config, ctx.user, Permission.USERS)
+            ctx.guard = Permission.USERS
         offset = number(parts[1])
+        query = select(User)
+        if parts[0] == 'pendingusers':
+            query = query.where(User.registered, User.approved.is_(False), User.blocked.is_(False))
         rows = ctx.session.scalars(
-            select(User).order_by(User.approved, User.id).offset(offset).limit(11)
+            query.order_by(User.approved, User.id).offset(offset).limit(11)
         ).all()
         buttons = [("🔎 جستجوی کاربر", "usersearch")] + [
             (
@@ -463,8 +471,9 @@ def handle(ctx, action, text):
             for u in rows[:10]
         ]
         ctx.respond(
-            "کاربران؛ ثبت‌نام‌های منتظر تأیید در ابتدا",
-            keyboard(buttons + page_buttons(rows, "users", offset), "admin"),
+            ('👥 کاربران در انتظار تأیید' + ('\nدرخواستی وجود ندارد.' if not rows else '')
+             if parts[0] == 'pendingusers' else "کاربران؛ ثبت‌نام‌های منتظر تأیید در ابتدا"),
+            keyboard(buttons + page_buttons(rows, parts[0], offset), "admin"),
         )
     elif parts[0] == "user":
         require_user_view(ctx)
@@ -476,10 +485,12 @@ def handle(ctx, action, text):
         )
         ctx.respond(
             f"{user.first_name} {user.last_name}\nشناسه بله: {user.bale_id}\nشماره: {user.identity_number or 'ثبت نشده'}\n"
-            f"همراه: {user.phone or 'ثبت نشده'}\nنقش‌ها: {roles or 'ندارد'}\nحساب: {'غیرفعال' if user.blocked else 'فعال'}",
+            f"همراه: {user.phone or 'ثبت نشده'}\nنقش‌ها: {roles or 'ندارد'}\nحساب: {'غیرفعال' if user.blocked else 'فعال' if user.approved else 'در انتظار تأیید'}",
             keyboard(
                 [
-                    *([("تأیید ثبت‌نام", f"ua:{user.id}:approve"), (
+                    *([('✅ تأیید و فعال‌سازی', f'ua:{user.id}:approve'), ('❌ رد درخواست', f'ua:{user.id}:reject')]
+                      if user.registered and not user.approved and not user.blocked and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
+                    *([(
                         "فعال‌سازی" if user.blocked else "غیرفعال‌سازی",
                         f"ua:{user.id}:{'unblock' if user.blocked else 'block'}",
                     )] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
@@ -509,6 +520,8 @@ def handle(ctx, action, text):
                 "user_id": number(parts[1], 1),
                 "action": parts[2] if len(parts) > 2 else "role",
                 "summary": f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\n'
+                           + ({'approve':'تأیید و فعال‌سازی حساب\n', 'reject':'رد درخواست ثبت‌نام\n',
+                               'block':'غیرفعال‌سازی حساب\n', 'unblock':'رفع مسدودی حساب\n'}.get(parts[2], '') if parts[0]=='ua' else '')
                            + ('ادمین اصلی از تنظیمات امن سرور تعیین می‌شود؛ این فرم فقط سایر نقش‌ها را تغییر می‌دهد.'
                               if target.bale_id in ctx.config.super_admin_ids else ''),
             },

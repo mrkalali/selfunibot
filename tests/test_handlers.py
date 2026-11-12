@@ -153,7 +153,7 @@ def test_complete_registration_and_persistent_forms(env):
     chat.confirm(777)
     with env.db.transaction() as s:
         user = s.scalar(select(User).where(User.bale_id == 777))
-        assert user.registered and user.approved and user.category == RoleName.FACULTY
+        assert user.registered and not user.approved and user.category == RoleName.FACULTY
         assert not s.get(Conversation, user.id)
 
 
@@ -235,7 +235,7 @@ def test_admin_food_weekly_menu_settings_and_broadcast_forms(env):
     chat.confirm(106)
     with env.db.transaction() as s:
         assert s.scalar(select(func.count()).select_from(MealMenu)) == 2
-    chat.send(101, action="setting:registration_approval")
+    chat.send(101, action="setting:gender_reports")
     chat.form(101, value="true")
     chat.confirm(101)
     chat.send(101, action="broadcast")

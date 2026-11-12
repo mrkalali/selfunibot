@@ -226,7 +226,6 @@ def duplicate_active(session, user_id, menu, exclude=0):
             Reservation.id != exclude,
             Reservation.status.in_(ACTIVE),
             MealMenu.meal_date == menu.meal_date,
-            MealMenu.meal == menu.meal,
         )
         .limit(1)
     )
@@ -274,13 +273,12 @@ def reserve(session, config, user, menu_id, now=None, expected_amount=None):
     if expected_amount is not None and amount != expected_amount:
         raise DomainError('تعرفه تغییر کرده است؛ منو را دوباره باز کنید و قیمت جدید را تأیید کنید.')
     group = session.get(ReservationGroup, user.group_id)
+    if duplicate_active(session, user.id, menu):
+        raise DomainError('شما برای این روز قبلاً غذا رزرو کرده‌اید.')
     used = session.scalar(select(func.count(Reservation.id)).join(MealMenu).where(
         Reservation.user_id == user.id, Reservation.status.in_(ACTIVE), MealMenu.meal_date == menu.meal_date))
     if used >= group.daily_quota:
         raise DomainError('سهمیه روزانه گروه شما تکمیل شده است.')
-    multiple = get_setting(session, config, "allow_multiple_reservations")
-    if not multiple and duplicate_active(session, user.id, menu):
-        raise DomainError("برای این روز و وعده رزرو فعال دارید.")
     if menu.reserved_count >= menu.capacity:
         raise DomainError("ظرفیت این غذا تکمیل شده است.")
     card = session.scalar(
@@ -297,7 +295,7 @@ def reserve(session, config, user, menu_id, now=None, expected_amount=None):
         category=user.category,
         gender=user.gender,
         status=RS.PENDING_PAYMENT if amount else RS.CONFIRMED,
-        active_slot=None if multiple else f"{user.id}:{menu.meal_date}:{menu.meal}",
+        active_slot=f"{user.id}:{menu.meal_date}",
         hold_expires_at=min(
             now + timedelta(minutes=get_setting(session, config, "hold_minutes")),
             deadline(menu.meal_date),
@@ -323,6 +321,8 @@ def reserve(session, config, user, menu_id, now=None, expected_amount=None):
 
 
 def owned(session, user, reservation_id):
+    if user.registered and not user.approved:
+        require_registered(user)
     if user.blocked:
         raise DomainError("حساب شما غیرفعال است.")
     row = session.get(Reservation, reservation_id)

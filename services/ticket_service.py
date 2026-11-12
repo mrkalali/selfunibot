@@ -10,6 +10,7 @@ from permissions import (
     audit,
     effective_roles,
     require,
+    allowed, require_registered,
 )
 from services.common import clean
 
@@ -24,6 +25,8 @@ def departments(session, config, actor):
 
 
 def accessible(session, config, actor, ticket_id):
+    if actor.registered and not actor.approved and not allowed(session, config, actor, Permission.ADMIN):
+        require_registered(actor)
     ticket = session.get(Ticket, ticket_id)
     if (
         actor.blocked
@@ -74,6 +77,8 @@ def create_ticket(
 ):
     if actor.blocked:
         raise DomainError("حساب شما غیرفعال است.")
+    if actor.registered and not actor.approved and not allowed(session, config, actor, Permission.ADMIN):
+        require_registered(actor)
     dept = session.get(Role,department)
     if not dept or not dept.active or (department != RoleName.SUPER_ADMIN and Permission.TICKETS not in dept.permissions) or priority not in {"NORMAL", "HIGH"}:
         raise DomainError("بخش مقصد یا اولویت مجاز نیست.")

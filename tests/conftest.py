@@ -2,10 +2,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import delete
 
 from config import Config
 from database import Database
-from models import Meal, RoleName, User, utcnow
+from models import Meal, RoleName, User, Outbox, utcnow
 import models
 from permissions import assign_role
 from services.payment_service import configure_card
@@ -46,6 +47,7 @@ def env(tmp_path):
                     "category": "STUDENT",
                 },
             )
+            user.approved = True  # Existing active accounts, independent of new-registration policy.
             ids[name] = user.id
         admin = s.get(User, ids["super"])
         for name, role in (
@@ -81,6 +83,7 @@ def env(tmp_path):
             collection_end=collection_start + timedelta(hours=2),
         )
         menu_id, food_id = menu.id, food.id
+        s.execute(delete(Outbox))  # Discard only notifications from fixture setup.
     yield SimpleNamespace(cfg=cfg, db=db, ids=ids, menu_id=menu_id, food_id=food_id)
     db.engine.dispose()
 

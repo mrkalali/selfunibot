@@ -2,7 +2,7 @@ from sqlalchemy import func, or_, select
 
 from database import enqueue, get_setting
 from models import Gender, RoleName, User, ReservationGroup, UserRole, Role, Reservation, Payment, Ticket
-from permissions import CATEGORIES, DomainError, Permission, audit, require
+from permissions import CATEGORIES, DomainError, Permission, audit, require, allowed
 from services.common import clean, identity, phone
 
 
@@ -22,7 +22,13 @@ def register(session, config, user, data):
         raise DomainError('ثبت‌نام شما قبلاً تکمیل شده است؛ اصلاح مشخصات فقط توسط مدیر مجاز انجام می‌شود.')
     _write_profile(session, config, user, data)
     user.registered = True
-    user.approved = not get_setting(session, config, "registration_approval")
+    user.approved = False
+    session.flush()
+    for admin in session.scalars(select(User).where(User.blocked.is_(False), User.chat_id.is_not(None))):
+        if allowed(session, config, admin, Permission.USERS):
+            enqueue(session, admin.chat_id, '👥 ثبت‌نام جدید در انتظار تأیید است.',
+                    actor_id=admin.id, permission=Permission.USERS, open_action='pendingusers:0',
+                    dedupe=f'registration:{user.id}')
 
 
 def _write_profile(session, config, user, data):
@@ -78,16 +84,17 @@ def edit_profile(session, config, actor, target, field, value):
 
 def manage_user(session, config, actor, target, action):
     require(session, config, actor, Permission.USERS)
-    if action not in {"approve", "block", "unblock"}:
+    if action not in {"approve", "reject", "block", "unblock"}:
         raise DomainError("عملیات نامعتبر است.")
-    if target.bale_id in config.super_admin_ids and action == "block":
+    if target.bale_id in config.super_admin_ids and action in {'block', 'reject'}:
         raise DomainError("ادمین اصلیِ سرور فقط از تنظیمات امن سرور قابل تغییر است؛ آخرین ادمین باید فعال بماند.")
-    if target.id == actor.id and action == 'block':
+    if target.id == actor.id and action in {'block', 'reject'}:
         raise DomainError('برای جلوگیری از قطع دسترسی، حساب خود را غیرفعال نکنید.')
-    if action == "approve":
-        if not target.registered:
-            raise DomainError("ثبت‌نام کاربر هنوز تکمیل نشده است.")
-        target.approved = True
+    if action in {'approve', 'reject'}:
+        if not target.registered or target.approved or target.blocked:
+            raise DomainError('این درخواست دیگر در انتظار تأیید نیست؛ فهرست را تازه کنید.')
+        target.approved = action == 'approve'
+        target.blocked = action == 'reject'
     else:
         target.blocked = action == "block"
     audit(session, actor, "user_" + action, target.id)
@@ -95,7 +102,8 @@ def manage_user(session, config, actor, target, action):
         session,
         target.chat_id,
         {
-            "approve": "✅ ثبت‌نام شما تأیید شد.",
+            "approve": "✅ پروفایل شما تأیید و فعال شد. اکنون می‌توانید از خدمات ربات استفاده کنید.",
+            "reject": "❌ درخواست ثبت‌نام شما رد شد. برای پیگیری با مدیریت دانشگاه تماس بگیرید.",
             "block": "حساب شما توسط مدیریت غیرفعال شد.",
             "unblock": "حساب شما دوباره فعال شد.",
         }[action],

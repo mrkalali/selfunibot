@@ -104,7 +104,7 @@ def test_cleanup_only_eligible_periods_confirmation_cancel_and_replay(env, unit)
     with env.db.transaction() as s:
         old = age_menu(s, env)
         free_reservation(s, env, 1000)
-        free_reservation(s, env, 1001, RS.CONFIRMED)
+        free_reservation(s, env, 1001, RS.CONFIRMED, legacy=True)
         free_reservation(s, env, 1002)
         s.add(Payment(reservation_id=1002, user_id=env.ids['student'], card_id=s.get(Payment, ids[0]).card_id,
                       expected_amount=1000, status=PS.PENDING))

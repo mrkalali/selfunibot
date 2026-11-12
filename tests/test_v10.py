@@ -105,10 +105,16 @@ def test_delete_backup_failure_and_transaction_rollback(env,monkeypatch):
         assert all(s.get(Receipt,i).deleted_at is None for i in ids)
 
 
-def free_reservation(s,env,rid,status=RS.CANCELLED,menu_id=None):
+def free_reservation(s,env,rid,status=RS.CANCELLED,menu_id=None, *, legacy=False):
+    if legacy:
+        s.execute(text('DROP TRIGGER reservation_daily_insert'))
     r=Reservation(id=rid,user_id=env.ids['student'],menu_id=menu_id or env.menu_id,status=status,
         amount=0,gender='MALE',category='STUDENT',group_name='گروه آزمایشی',food_name='غذای آزمایشی')
-    s.add(r);s.flush();return r
+    s.add(r);s.flush()
+    if legacy:
+        from migrations import install_daily_guards
+        install_daily_guards(s.connection())
+    return r
 
 
 def test_cleanup_date_filter_future_active_payment_audit_preserved(env):
@@ -120,7 +126,7 @@ def test_cleanup_date_filter_future_active_payment_audit_preserved(env):
             reserve_until=utcnow(),cancel_until=utcnow(),collection_start=utcnow()+timedelta(days=1),collection_end=utcnow()+timedelta(days=1,hours=2))
         s.add(future);s.flush()
         free_reservation(s,env,1000)
-        free_reservation(s,env,1001,RS.CONFIRMED)  # active even on an old menu
+        free_reservation(s,env,1001,RS.CONFIRMED,legacy=True)  # Historical duplicate remains protected.
         free_reservation(s,env,1002,menu_id=future.id)
         free_reservation(s,env,1003)
         s.add(AuditLog(actor_id=admin.id,action='reservation_cancelled',target='1003'))
@@ -282,7 +288,7 @@ def test_database_period_selection_and_confirmation_ui(env):
 def test_food_and_reservation_date_reports_counts_permissions_pagination(env):
     with env.db.transaction() as s:
         statuses=[RS.CONFIRMED,RS.COLLECTED,RS.PENDING_PAYMENT,RS.PAYMENT_REVIEW,RS.CANCELLED,RS.EXPIRED]
-        for i in range(13): free_reservation(s,env,1000+i,statuses[i%6])
+        for i in range(13): free_reservation(s,env,1000+i,statuses[i%6],legacy=True)
         day=s.get(MealMenu,env.menu_id).meal_date
         counts=reports.reservation_counts(s,day)
         assert counts=={'total':13,'confirmed':5,'pending':4,'cancelled':2,'expired':2,'collected':2,'uncollected':3}
@@ -318,7 +324,7 @@ def test_v3_migration_backfills_receipts_without_changing_history(env):
     with env.db.transaction() as s:
         assert s.get(Receipt,ids[0]).kind=='photo'
         assert s.get(Payment,ids[0]).receipt_file_id=='bale-file'
-        assert s.get(Setting,'schema_version').value==5
+        assert s.get(Setting,'schema_version').value==6
         assert not s.execute(text('PRAGMA foreign_key_check')).all()
 
 

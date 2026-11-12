@@ -23,11 +23,11 @@ def upgrade(engine):
     if 'settings' in tables:
         with engine.connect() as conn:
             version = conn.exec_driver_sql("SELECT value FROM settings WHERE key='schema_version'").scalar()
-        if version is not None and int(version) == 5:
+        if version is not None and int(version) == 6:
             return False
-        if version is not None and int(version) in {2, 3, 4} and engine.url.database != ':memory:':
+        if version is not None and int(version) in {2, 3, 4, 5} and engine.url.database != ':memory:':
             backup(engine.url.database)
-    migrated = upgrade_v2(engine) if str(version) not in {'3','4'} else False
+    migrated = upgrade_v2(engine) if str(version) not in {'3','4','5'} else False
     # V4 only adds receipt metadata and archive markers; existing IDs stay intact.
     with engine.begin() as conn:
         conn.exec_driver_sql('BEGIN IMMEDIATE')
@@ -37,9 +37,10 @@ def upgrade(engine):
         conn.exec_driver_sql("""INSERT INTO receipts(payment_id,kind)
             SELECT id,'photo' FROM payments WHERE receipt_file_id IS NOT NULL
             AND id NOT IN (SELECT payment_id FROM receipts)""")
-        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','5')")
+        install_daily_guards(conn)
+        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','6')")
         # Legacy UI edits have no page token and must not replace a newer menu.
-        if str(version) not in {'3','4'}:
+        if str(version) not in {'3','4','5'}:
             conn.exec_driver_sql("UPDATE outbox SET failed=1 WHERE method='editMessageText' AND sent_at IS NULL")
     return migrated
 
@@ -95,7 +96,34 @@ def upgrade_v2(engine):
     return True
 
 
+def install_daily_guards(conn):
+    # Grandfather existing rows, including historical duplicates; never erase evidence.
+    # Block every new entitlement, including raw SQL writes and expired reactivation.
+    active = "('PENDING_PAYMENT','PAYMENT_REVIEW','CONFIRMED','COLLECTED')"
+    for operation, suffix, changed in (
+        ('INSERT', 'insert', '1'),
+        ('UPDATE OF user_id, menu_id, status', 'update',
+         f'(NEW.user_id != OLD.user_id OR NEW.menu_id != OLD.menu_id OR OLD.status NOT IN {active})'),
+    ):
+        conn.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS reservation_daily_{suffix}
+            BEFORE {operation} ON reservations
+            WHEN NEW.status IN {active} AND {changed} AND EXISTS (
+                SELECT 1 FROM reservations r JOIN meal_menus m ON m.id=r.menu_id
+                WHERE r.id != NEW.id AND r.user_id=NEW.user_id AND r.status IN {active}
+                AND m.meal_date=(SELECT meal_date FROM meal_menus WHERE id=NEW.menu_id))
+            BEGIN SELECT RAISE(ABORT, 'one active reservation per user per day'); END""")
+    conn.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS reservation_daily_menu_move
+        BEFORE UPDATE OF meal_date ON meal_menus
+        WHEN NEW.meal_date != OLD.meal_date AND EXISTS (
+            SELECT 1 FROM reservations a JOIN reservations b ON a.user_id=b.user_id AND a.id!=b.id
+            JOIN meal_menus m ON m.id=b.menu_id
+            WHERE a.menu_id=OLD.id AND a.status IN {active} AND b.status IN {active}
+            AND (b.menu_id=OLD.id OR m.meal_date=NEW.meal_date))
+        BEGIN SELECT RAISE(ABORT, 'one active reservation per user per day'); END""")
+
+
 def install_guards(conn):
+    install_daily_guards(conn)
     conn.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS locked_profile
         BEFORE UPDATE OF first_name,last_name,identity_number,phone,gender,category,group_id,registered,bale_id ON users
         WHEN OLD.registered=1 AND profile_edit_allowed()=0 AND (

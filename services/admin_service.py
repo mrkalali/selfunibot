@@ -30,10 +30,8 @@ def save_group(session, config, actor, name, active=True, can_reserve=True, dail
     return group
 
 EDITABLE_SETTINGS = {
-    "registration_approval": "تأیید ثبت‌نام توسط مدیر",
     "allow_undisclosed_gender": "اجازه عدم اعلام جنسیت",
     "gender_reports": "گزارش تفکیک جنسیت",
-    "allow_multiple_reservations": "چند رزرو برای یک وعده",
     "hold_minutes": "مهلت ارسال رسید به دقیقه",
     "review_hold_minutes": "مدت نگهداری ظرفیت هنگام بررسی به دقیقه",
 }
@@ -151,6 +149,20 @@ def reservation_counts(session, day):
             'pending':counts.get(RS.PENDING_PAYMENT,0)+counts.get(RS.PAYMENT_REVIEW,0),
             'cancelled':counts.get(RS.CANCELLED,0), 'expired':counts.get(RS.EXPIRED,0),
             'collected':counts.get(RS.COLLECTED,0), 'uncollected':counts.get(RS.CONFIRMED,0)}
+
+
+def reservation_range(session, config, actor, first, last):
+    from models import Reservation, MealMenu
+    from services.common import parse_date
+    from services.reservation_service import ACTIVE
+    require(session, config, actor, Permission.RESERVATIONS)
+    first, last = parse_date(str(first)), parse_date(str(last))
+    if first > last:
+        raise DomainError('تاریخ شروع نباید پس از تاریخ پایان باشد.')
+    # Service dates are Date columns, not UTC instants: BETWEEN includes both days.
+    users, count = session.execute(select(func.count(func.distinct(Reservation.user_id)), func.count(Reservation.id))
+        .join(MealMenu).where(MealMenu.meal_date.between(first, last), Reservation.status.in_(ACTIVE))).one()
+    return users, count
 
 
 def food_statistics(session, config, actor, day):
