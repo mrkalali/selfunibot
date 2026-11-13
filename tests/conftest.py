@@ -39,8 +39,8 @@ def env(tmp_path):
                 cfg,
                 user,
                 {
-                    "first_name": "نام",
-                    "last_name": "خانوادگی",
+                    "first_name": "علی",
+                    "last_name": "رضایی",
                     "identity_number": str(i),
                     "phone": f"09120000{i:03d}",
                     "gender": "FEMALE" if i == 104 else "MALE",

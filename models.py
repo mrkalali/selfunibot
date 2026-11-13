@@ -116,12 +116,24 @@ class User(Base):
     registered: Mapped[bool] = mapped_column(default=False)
     approved: Mapped[bool] = mapped_column(default=False)
     blocked: Mapped[bool] = mapped_column(default=False)
+    rejected: Mapped[bool] = mapped_column(default=False, server_default="0")
+    registration_token: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     __table_args__ = (
         CheckConstraint(
             "category IS NULL OR category IN ('STUDENT','STAFF','FACULTY','OTHER')"
         ),
     )
+
+    @property
+    def registration_status(self):
+        if self.blocked:
+            return 'INACTIVE'
+        if not self.registered:
+            return 'UNREGISTERED'
+        if self.rejected:
+            return 'REJECTED'
+        return 'ACTIVE' if self.approved else 'PENDING'
 
 
 class Role(Base):

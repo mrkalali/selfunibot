@@ -157,7 +157,8 @@ class Application:
                             raise DomainError(input_error)
                         action = navigation.resolve(ctx, event['action']) if callback_id else None
                         dispatch(
-                            ctx, action=action, text=event["text"], image=image
+                            ctx, action=action, text=event["text"], image=image,
+                            contact=event['message'].get('contact') if not callback_id else None,
                         )
                 except (DomainError, IntegrityError, ValueError, IndexError) as error:
                     # A savepoint rolls back ALL business mutations and messages;

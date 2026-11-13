@@ -47,9 +47,11 @@ class Context:
         )
 
 
-def dispatch(ctx, *, action=None, text=None, image=None):
+def dispatch(ctx, *, action=None, text=None, image=None, contact=None):
     from handlers import admin, food, payments, reports, storage, tickets, users
 
+    if text and text.strip() == 'شروع':
+        text = '/start'
     if text and text.startswith("/"):
         command = text.split()[0].split("@")[0]
         if command in navigation.COMMANDS:
@@ -65,7 +67,10 @@ def dispatch(ctx, *, action=None, text=None, image=None):
     ctx.route = action if action and action.split(':')[0] in navigation.READ_ROUTES else None
     if users.handle(ctx, action, text):
         return
-    if ctx.user.registered and not ctx.user.approved:
+    if contact is not None:
+        text = users.contact_phone(ctx, contact)
+    registration = states.current(ctx)
+    if ctx.user.registered and not ctx.user.approved and not (registration and registration.flow == 'register'):
         from permissions import allowed, Permission, require_registered
         if not allowed(ctx.session, ctx.config, ctx.user, Permission.ADMIN):
             require_registered(ctx.user)
@@ -96,7 +101,10 @@ def audit_label(action):
         "role_revoked": "لغو نقش",
         "role_deleted": "حذف نقش",
         "role_archived": "بایگانی نقش",
-        "user_deactivated": "حذف امن دسترسی حساب",
+        "user_deactivated": "غیرفعال‌سازی دسترسی حساب",
+        "user_deleted": "حذف واقعی کاربر",
+        "registration_reset": "حذف ثبت‌نام با حفظ سوابق",
+        "legacy_registration_reset": "بازنشانی ثبت‌نام کاربران قبلی",
         "food_deleted": "حذف غذا",
         "food_archived": "بایگانی غذا",
         "food_saved": "ذخیره غذا",

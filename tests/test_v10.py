@@ -324,7 +324,7 @@ def test_v3_migration_backfills_receipts_without_changing_history(env):
     with env.db.transaction() as s:
         assert s.get(Receipt,ids[0]).kind=='photo'
         assert s.get(Payment,ids[0]).receipt_file_id=='bale-file'
-        assert s.get(Setting,'schema_version').value==6
+        assert s.get(Setting,'schema_version').value==7
         assert not s.execute(text('PRAGMA foreign_key_check')).all()
 
 

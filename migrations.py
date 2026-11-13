@@ -14,6 +14,8 @@ def backup(database_path):
     target = folder / (path.stem + "-" + datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f") + ".db")
     with sqlite3.connect(path) as source, sqlite3.connect(target) as dest:
         source.backup(dest)
+        if dest.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or dest.execute('PRAGMA foreign_key_check').fetchall():
+            raise sqlite3.DatabaseError('Backup integrity verification failed')
     return target
 
 
@@ -23,26 +25,35 @@ def upgrade(engine):
     if 'settings' in tables:
         with engine.connect() as conn:
             version = conn.exec_driver_sql("SELECT value FROM settings WHERE key='schema_version'").scalar()
-        if version is not None and int(version) == 6:
+        if version is not None and int(version) == 7:
             return False
-        if version is not None and int(version) in {2, 3, 4, 5} and engine.url.database != ':memory:':
+        if version is not None and int(version) in {2, 3, 4, 5, 6} and engine.url.database != ':memory:':
             backup(engine.url.database)
-    migrated = upgrade_v2(engine) if str(version) not in {'3','4','5'} else False
+    migrated = upgrade_v2(engine) if str(version) not in {'3','4','5','6'} else False
     # V4 only adds receipt metadata and archive markers; existing IDs stay intact.
     with engine.begin() as conn:
         conn.exec_driver_sql('BEGIN IMMEDIATE')
         Base.metadata.create_all(conn)
+        add_registration_columns(conn)
         if 'analysis' not in {c['name'] for c in inspect(conn).get_columns('receipts')}:
             conn.exec_driver_sql('ALTER TABLE receipts ADD COLUMN analysis JSON')
         conn.exec_driver_sql("""INSERT INTO receipts(payment_id,kind)
             SELECT id,'photo' FROM payments WHERE receipt_file_id IS NOT NULL
             AND id NOT IN (SELECT payment_id FROM receipts)""")
         install_daily_guards(conn)
-        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','6')")
+        conn.exec_driver_sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('schema_version','7')")
         # Legacy UI edits have no page token and must not replace a newer menu.
-        if str(version) not in {'3','4','5'}:
+        if str(version) not in {'3','4','5','6'}:
             conn.exec_driver_sql("UPDATE outbox SET failed=1 WHERE method='editMessageText' AND sent_at IS NULL")
     return migrated
+
+
+def add_registration_columns(conn):
+    columns = {c['name'] for c in inspect(conn).get_columns('users')}
+    for name, definition in (('rejected', 'BOOLEAN NOT NULL DEFAULT 0'),
+                             ('registration_token', 'VARCHAR(32)')):
+        if name not in columns:
+            conn.exec_driver_sql(f'ALTER TABLE users ADD COLUMN {name} {definition}')
 
 
 def upgrade_v2(engine):
@@ -79,6 +90,7 @@ def upgrade_v2(engine):
                 for field in fields:
                     conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {field}")
             Base.metadata.create_all(conn)
+            add_registration_columns(conn)
             from database import seed
             from sqlalchemy.orm import Session
             with Session(bind=conn, join_transaction_mode='create_savepoint') as session:

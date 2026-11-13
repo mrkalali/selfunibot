@@ -20,7 +20,7 @@ READ_ROUTES = frozenset({'home', 'admin', 'profile', 'menu', 'day', 'meal', 'min
     'rv', 'foods', 'menus', 'weekedit', 'week', 'mday', 'menuedit', 'pay', 'queue',
     'review', 'cards', 'mypayments', 'history', 'refunds', 'tickets', 'ticket',
     'financial', 'reports', 'edituser', 'roles', 'groups', 'roleview', 'roleusers', 'managerusers',
-    'kitchen', 'users', 'pendingusers', 'user', 'settings', 'reservations', 'ar', 'audit', 'delivery', 'reservationrangeview',
+    'kitchen', 'users', 'pendingusers', 'user', 'legacyusers', 'settings', 'reservations', 'ar', 'audit', 'delivery', 'reservationrangeview',
     'filelist', 'filemanager', 'filedates', 'storage', 'database', 'cleanperiods',
     'reportdates', 'foodreport', 'reservationreport'})
 
@@ -251,6 +251,8 @@ def move(ctx, *, cancel=False):
             return
         conversation = Conversation(user_id=ctx.user.id, flow=state['flow'],
                                     data=deepcopy(state['data']), expires_at=expires)
+        if conversation.flow == 'register':
+            conversation.data.pop('contact_keyboard', None)
         ctx.session.add(conversation)
         ctx.session.flush()
         # Restore values, but issue fresh callbacks and current choices/prompts.

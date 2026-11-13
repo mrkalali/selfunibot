@@ -172,14 +172,17 @@ def test_safe_user_removal_confirmation_preserves_identity_and_history(env, send
             tid = ticket.id
     ui = start_admin(env, sender); ui.send(action='users:0'); ui.send(action=f'user:{uid}'); ui.send(action=f'userdelete:{uid}')
     assert 'شناسه بله: 103' in ui.text() and 'آشپز' in ui.text()
+    ui.send(action=f'registrationdelete:{uid}')
     ui.send(action='cancel')
     with env.db.transaction() as s: assert not s.get(User, uid).blocked
-    ui.send(action=f'userdelete:{uid}'); ui.confirm()
-    assert 'حساب غیرفعال' in ui.text() and 'کاربران' in ui.text()
+    ui.send(action='back'); ui.send(action=f'userdelete:{uid}')
+    assert 'حذف واقعی به دلیل سوابق' in ui.text()  # Role audit itself requires retention.
+    ui.send(action=f'registrationdelete:{uid}'); ui.confirm()
+    assert 'ثبت‌نام و دسترسی پاک شد' in ui.text() and 'کاربران' in ui.text()
     env.db.initialize()
     with env.db.transaction() as s:
         target = s.get(User, uid)
-        assert target.blocked and target.registered
+        assert not target.blocked and not target.registered
         assert not s.scalar(select(UserRole).where(UserRole.user_id == uid))
         assert not allowed(s, env.cfg, target, Permission.KITCHEN)
         if history:

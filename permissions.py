@@ -89,7 +89,7 @@ def allowed(session, config, user, permission):
     if permission in {Permission.ROLES, Permission.GROUPS, Permission.SETTINGS, Permission.BROADCAST}:
         return False
     if permission == Permission.SELF_SERVICE:
-        return user.registered and user.approved and not user.blocked
+        return user.registration_status == 'ACTIVE'
     permissions = {p for r in roles for p in session.get(Role, r).permissions}
     return bool(permissions) if permission == Permission.ADMIN else permission in permissions
 
@@ -104,6 +104,8 @@ def require_registered(user):
         raise DomainError("حساب شما غیرفعال است. با پشتیبانی دانشگاه تماس بگیرید.")
     if not user.registered:
         raise DomainError("ابتدا ثبت‌نام خود را تکمیل کنید.")
+    if user.rejected:
+        raise DomainError('درخواست ثبت‌نام رد شده است؛ با /start مشخصات را اصلاح و دوباره ارسال کنید.')
     if not user.approved:
         raise DomainError("ثبت‌نام شما در انتظار تأیید مدیر است.")
 

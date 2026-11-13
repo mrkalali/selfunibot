@@ -11,6 +11,8 @@ from models import (
     RoleName,
     Role, UserRole, ReservationGroup, Food, MealMenu,
     User,
+    Setting,
+    Navigation,
     utcnow,
 )
 from permissions import (
@@ -23,7 +25,9 @@ from permissions import (
 )
 from services import admin_service, reservation_service
 from services.common import clean, fmt, label, money, number, parse_date
-from services.user_service import manage_user, edit_profile, PROFILE_FIELDS, user_removal_plan, remove_user
+from services.user_service import (manage_user, edit_profile, PROFILE_FIELDS, user_removal_plan, remove_user,
+    remove_registration, application_stamp, profile_complete, STATUS_LABELS,
+    require_owner, legacy_reset_plan, reset_legacy_users, RESET_KEY)
 from states import FORMS, Field, Form, start
 
 PERMISSION_LABELS = {
@@ -47,7 +51,7 @@ def user_search(ctx,data):
     require_user_view(ctx)
     from sqlalchemy import or_, cast, String
     term=clean(data['query'],80)
-    rows=ctx.session.scalars(select(User).where(or_(User.first_name.contains(term,autoescape=True),
+    rows=ctx.session.scalars(select(User).where(User.registered, or_(User.first_name.contains(term,autoescape=True),
         User.last_name.contains(term,autoescape=True),User.identity_number==term,cast(User.bale_id,String)==term)).limit(20)).all()
     ctx.respond('نتایج جستجو؛ برای نتایج دقیق‌تر شماره دانشگاهی یا شناسه بله را وارد کنید.',keyboard(
         [(f'{u.first_name} {u.last_name} — {u.id}',f'user:{u.id}') for u in rows], 'users:0'))
@@ -137,9 +141,22 @@ def role_delete_done(ctx, data):
 
 def user_delete_done(ctx, data):
     remove_user(ctx.session, ctx.config, ctx.user, data['user_id'], data['fingerprint'])
-    ctx.error_text = '✅ حساب غیرفعال و نقش‌های مدیریتی آن لغو شدند. اطلاعات هویتی، سوابق مالی و تیکت‌ها حفظ شدند.'
+    ctx.error_text = '✅ کاربر واقعاً از پایگاه داده حذف شد؛ می‌تواند از ابتدا ثبت‌نام کند.'
     ctx.route = 'users:0'
     handle(ctx, ctx.route, None)
+
+
+def registration_delete_done(ctx, data):
+    remove_registration(ctx.session, ctx.config, ctx.user, data['user_id'], data['fingerprint'])
+    ctx.error_text = '✅ ثبت‌نام و دسترسی پاک شد؛ ردیف هویتی و سوابق حفظ شدند. حذف کامل حساب انجام نشده است؛ ثبت‌نام مجدد لازم است.'
+    ctx.route = 'users:0'
+    handle(ctx, ctx.route, None)
+
+
+def legacy_reset_done(ctx, data):
+    count, skipped, failed = reset_legacy_users(ctx.session, ctx.config, ctx.user, data['scope'], data['fingerprint'])
+    ctx.error_text = f'بازنشانی موفق: {count}\nکنار گذاشته‌شده (مدیر یا حساب مسدود): {skipped}\nناموفق: {failed}\nسوابق مالی و عملیاتی حفظ شدند.'
+    dashboard(ctx)
 
 
 FORMS['user_search']=Form('جستجوی کاربر',(Field('query','نام، شماره دانشگاهی یا شناسه بله'),),user_search)
@@ -153,7 +170,9 @@ FORMS['group_definition']=Form('گروه رزروکننده',(
     Field('meals','وعده‌های مجاز',choices={'all':'همه وعده‌ها','BREAKFAST':'صبحانه','LUNCH':'ناهار','DINNER':'شام'})),group_submit,Permission.GROUPS)
 FORMS['archive_unused']=Form('آرشیو غذاهای بدون سابقه؛ ابتدا پشتیبان گرفته می‌شود',(),archive_unused,Permission.ROLES)
 FORMS['role_delete']=Form('⚠️ حذف نقش انتخاب‌شده تأیید می‌شود؟', (), role_delete_done, Permission.ROLES, confirm_label='✅ بله، انجام بده')
-FORMS['user_delete']=Form('⚠️ حذف دسترسی حساب تأیید می‌شود؟', (), user_delete_done, Permission.USERS, confirm_label='✅ بله، غیرفعال کن')
+FORMS['user_delete']=Form('⚠️ حذف واقعی کاربر از پایگاه داده تأیید می‌شود؟', (), user_delete_done, Permission.USERS, confirm_label='🗑 بله، کاربر را حذف کن')
+FORMS['registration_delete']=Form('⚠️ فقط ثبت‌نام و دسترسی پاک شود؛ هویت و تمام سوابق باقی می‌مانند', (), registration_delete_done, Permission.USERS, confirm_label='✅ حذف ثبت‌نام با حفظ سوابق')
+FORMS['legacy_reset']=Form('⚠️ تأیید مالک برای بازنشانی یک‌باره؛ پیش از اجرا پشتیبان سالم گرفته می‌شود', (), legacy_reset_done, Permission.USERS, confirm_label='✅ بازنشانی همین کاربران را تأیید می‌کنم')
 
 
 def extended(ctx,parts):
@@ -257,6 +276,8 @@ def dashboard(ctx):
         (Permission.SETTINGS,'⚙️ تنظیمات','settings'),(Permission.BROADCAST,'📢 اطلاعیه','broadcast'),
         (Permission.AUDIT,'رویدادها','audit:0'), (Permission.AUDIT,'ارسال اعلان‌ها','delivery'),
     ]
+    if ctx.user.bale_id in ctx.config.super_admin_ids and not ctx.session.get(Setting, RESET_KEY):
+        options.append((Permission.USERS, '🔄 بازنشانی ثبت‌نام کاربران قبلی', 'legacyusers'))
     roles = "، ".join(
         (ctx.session.get(Role,r).title or label(r)) for r in sorted(effective_roles(ctx.session, ctx.config, ctx.user))
     )
@@ -312,7 +333,7 @@ def complete_user(ctx, data):
     target = ctx.session.get(User, data["user_id"])
     if not target:
         raise DomainError("کاربر پیدا نشد.")
-    manage_user(ctx.session, ctx.config, ctx.user, target, data["action"])
+    manage_user(ctx.session, ctx.config, ctx.user, target, data["action"], data['fingerprint'])
     ctx.error_text = '✅ وضعیت کاربر به‌روزرسانی شد.'
     ctx.route = f'user:{target.id}'
     handle(ctx, ctx.route, None)
@@ -451,21 +472,35 @@ def handle(ctx, action, text):
         kitchen(ctx, today())
     elif parts[0] in {"kitchendate", "finance", "broadcast"}:
         start(ctx, {"kitchendate": "kitchen_date"}.get(parts[0], parts[0]))
+    elif parts[0] == 'legacyusers':
+        require_owner(ctx.session, ctx.config, ctx.user)
+        ctx.guard = Permission.USERS
+        if len(parts) == 1:
+            ctx.respond('🔄 بازنشانی ثبت‌نام کاربران قبلی\nدامنه را انتخاب کنید؛ هیچ تغییری بدون پیش‌نمایش و تأیید صریح انجام نمی‌شود.\nمدیران و حساب‌های مسدود کنار گذاشته می‌شوند.',
+                        keyboard([('فقط پروفایل‌های قدیمی یا ناقص', 'legacyusers:legacy'),
+                                  ('همهٔ کاربران عادی، حتی تأییدشده‌ها', 'legacyusers:all')], 'admin'))
+        else:
+            plan = legacy_reset_plan(ctx.session, ctx.config, ctx.user, parts[1])
+            start(ctx, 'legacy_reset', {'scope':parts[1], 'fingerprint':plan['fingerprint'],
+                'summary':f'دامنه: {"همهٔ کاربران عادی (حتی تأییدشده‌ها)" if parts[1] == "all" else "قدیمی یا ناقص"}\n'
+                          f'قابل بازنشانی: {len(plan["ids"])}\nدارای سوابق وابسته: {plan["linked"]}\n'
+                          f'محافظت‌شده یا مسدود (بدون تغییر): {len(plan["skipped"])}\n'
+                          'ثبت‌نام و تأیید قبلی لغو می‌شود؛ هویت، رزروها، پرداخت‌ها و تیکت‌ها باقی می‌مانند. ورود بعدی نیازمند فرم و تأیید مجدد است.'})
     elif parts[0] in {'users', 'pendingusers'}:
         require_user_view(ctx)
         if parts[0] == 'pendingusers':
             require(ctx.session, ctx.config, ctx.user, Permission.USERS)
             ctx.guard = Permission.USERS
         offset = number(parts[1])
-        query = select(User)
+        query = select(User).where(User.registered)
         if parts[0] == 'pendingusers':
-            query = query.where(User.registered, User.approved.is_(False), User.blocked.is_(False))
-        rows = ctx.session.scalars(
-            query.order_by(User.approved, User.id).offset(offset).limit(11)
-        ).all()
+            query = query.where(User.approved.is_(False), User.blocked.is_(False), User.rejected.is_(False))
+            rows = [u for u in ctx.session.scalars(query.order_by(User.id)) if profile_complete(u)][offset:offset+11]
+        else:
+            rows = ctx.session.scalars(query.order_by(User.approved, User.id).offset(offset).limit(11)).all()
         buttons = [("🔎 جستجوی کاربر", "usersearch")] + [
             (
-                f"{u.id}: {u.first_name or 'کاربر'} {u.last_name} — {'غیرفعال' if u.blocked else 'تأیید' if u.approved else 'منتظر تأیید'}",
+                f"{u.id}: {(u.first_name + ' ' + u.last_name).strip() or 'پروفایل ناقص'} — {STATUS_LABELS[u.registration_status]}",
                 f"user:{u.id}",
             )
             for u in rows[:10]
@@ -483,43 +518,59 @@ def handle(ctx, action, text):
         roles = "، ".join(
             ctx.session.get(Role, r).title or label(r) for r in effective_roles(ctx.session, ctx.config, user)
         )
+        group = ctx.session.get(ReservationGroup, user.group_id) if user.group_id else None
         ctx.respond(
             f"{user.first_name} {user.last_name}\nشناسه بله: {user.bale_id}\nشماره: {user.identity_number or 'ثبت نشده'}\n"
-            f"همراه: {user.phone or 'ثبت نشده'}\nنقش‌ها: {roles or 'ندارد'}\nحساب: {'غیرفعال' if user.blocked else 'فعال' if user.approved else 'در انتظار تأیید'}",
+            f"همراه: {user.phone or 'ثبت نشده'}\nگروه: {group.name if group else 'ثبت نشده'}\nنقش‌ها: {roles or 'ندارد'}\nحساب: {STATUS_LABELS[user.registration_status]}",
             keyboard(
                 [
                     *([('✅ تأیید و فعال‌سازی', f'ua:{user.id}:approve'), ('❌ رد درخواست', f'ua:{user.id}:reject')]
-                      if user.registered and not user.approved and not user.blocked and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
+                      if user.registration_status == 'PENDING' and profile_complete(user) and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
                     *([(
                         "فعال‌سازی" if user.blocked else "غیرفعال‌سازی",
                         f"ua:{user.id}:{'unblock' if user.blocked else 'block'}",
-                    )] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
+                    )] if user.registration_status in {'ACTIVE','INACTIVE'} and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
                     *([("تخصیص / لغو نقش", f"role:{user.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.ROLES) else []),
-                    *([("✏️ ویرایش مشخصات", f"edituser:{user.id}")] if allowed(ctx.session,ctx.config,ctx.user,Permission.USERS_EDIT) else []),
-                    *([('🗑 حذف امن حساب', f'userdelete:{user.id}')] if not user.blocked and user.id != ctx.user.id
+                    *([("✏️ ویرایش مشخصات", f"edituser:{user.id}")] if user.registered and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS_EDIT) else []),
+                    *([('🗑 حذف کاربر', f'userdelete:{user.id}')] if user.id != ctx.user.id
                        and user.bale_id not in ctx.config.super_admin_ids and allowed(ctx.session,ctx.config,ctx.user,Permission.USERS) else []),
                 ],
                 "users:0",
             ),
         )
-    elif parts[0] == 'userdelete':
+        nav = ctx.session.get(Navigation, ctx.user.id)
+        nav.view = {**nav.view, 'subject_stamp':application_stamp(user)}
+    elif parts[0] in {'userdelete', 'registrationdelete'}:
         target, roles, counts, stamp = user_removal_plan(ctx.session, ctx.config, ctx.user, number(parts[1], 1))
-        start(ctx, 'user_delete', {'user_id':target.id, 'fingerprint':stamp,
-              'summary':f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\nشماره دانشگاهی: {target.identity_number or "ثبت نشده"}\n'
+        summary = (f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\nشماره دانشگاهی: {target.identity_number or "ثبت نشده"}\n'
                         f'نقش‌ها: {"، ".join(title for _, title in roles) or "ندارد"}\n'
                         f'رزروها: {counts["reservations"]} | پرداخت‌ها: {counts["payments"]} | تیکت‌ها: {counts["tickets"]}\n'
-                        'حساب غیرفعال و نقش‌های آن برداشته می‌شوند؛ هویت و تمام سوابق حفظ می‌شوند.'})
+                        f'سایر ارجاعات و رویدادها: {sum(v for k,v in counts.items() if k not in {"reservations","payments","tickets"})}')
+        if parts[0] == 'userdelete' and any(counts.values()):
+            ctx.guard = Permission.USERS
+            ctx.respond(summary + '\n⛔ حذف واقعی به دلیل سوابق وابسته مجاز نیست.\nمی‌توانید فقط ثبت‌نام و دسترسی را با حفظ هویت و تمام سوابق پاک کنید؛ این عملیات حذف کامل حساب نیست.',
+                        keyboard([] if target.blocked else [('♻️ حذف ثبت‌نام با حفظ سوابق', f'registrationdelete:{target.id}')], f'user:{target.id}'))
+        else:
+            start(ctx, 'user_delete' if parts[0] == 'userdelete' else 'registration_delete',
+                  {'user_id':target.id, 'fingerprint':stamp, 'summary':summary})
     elif parts[0] in {"ua", "role"}:
         target = ctx.session.get(User, number(parts[1], 1))
         if not target:
             raise DomainError('کاربر پیدا نشد.')
+        if parts[0] == 'ua':
+            require(ctx.session, ctx.config, ctx.user, Permission.USERS)
+            nav = ctx.session.get(Navigation, ctx.user.id)
+            if not nav or nav.view.get('subject_stamp') != application_stamp(target):
+                raise DomainError('درخواست یا مشخصات تغییر کرده است؛ صفحهٔ کاربر را تازه کنید.')
         start(
             ctx,
             "role" if parts[0] == "role" else "user_action",
             {
                 "user_id": number(parts[1], 1),
+                "fingerprint": application_stamp(target),
                 "action": parts[2] if len(parts) > 2 else "role",
                 "summary": f'{target.first_name} {target.last_name}\nشناسه بله: {target.bale_id}\n'
+                           + f'شماره دانشگاهی: {target.identity_number or "ثبت نشده"}\nهمراه: {target.phone or "ثبت نشده"}\n'
                            + ({'approve':'تأیید و فعال‌سازی حساب\n', 'reject':'رد درخواست ثبت‌نام\n',
                                'block':'غیرفعال‌سازی حساب\n', 'unblock':'رفع مسدودی حساب\n'}.get(parts[2], '') if parts[0]=='ua' else '')
                            + ('ادمین اصلی از تنظیمات امن سرور تعیین می‌شود؛ این فرم فقط سایر نقش‌ها را تغییر می‌دهد.'

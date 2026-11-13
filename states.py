@@ -48,8 +48,17 @@ def choice_map(field, ctx):
 def clear(ctx):
     row = ctx.session.get(Conversation, ctx.user.id)
     if row:
+        remove_contact_keyboard(ctx, row)
         ctx.session.delete(row)
         ctx.session.flush()
+
+
+def remove_contact_keyboard(ctx, row):
+    if row.flow == 'register' and row.data.get('contact_keyboard'):
+        from database import enqueue
+        enqueue(ctx.session, ctx.user.chat_id, 'ادامه با دکمه‌های فرم؛ صفحه‌کلید اشتراک شماره بسته شد.',
+                {'remove_keyboard':True}, actor_id=ctx.user.id)
+        row.data = {**row.data, 'contact_keyboard':False}
 
 
 def current(ctx):
@@ -137,6 +146,9 @@ def prompt(ctx, row):
         accessible(ctx.session, ctx.config, ctx.user, data["values"]["ticket_id"])
         ctx.ticket_guard = data["values"]["ticket_id"]
     step, nonce = data["step"], data["nonce"]
+    contact_step = row.flow == 'register' and step < len(fields) and fields[step].key == 'phone'
+    if not contact_step:
+        remove_contact_keyboard(ctx, row)
     buttons = []
     if step < len(fields):
         field = fields[step]
@@ -174,8 +186,15 @@ def prompt(ctx, row):
         buttons.append((form.confirm_label, f"fo:{nonce}"))
         if len(fields)==1 and fields[0].kind=='date':
             buttons.append(('📅 انتخاب تاریخ دیگر',f'fb:{nonce}'))
+    if row.flow == 'register':
+        buttons.append(('🔄 ثبت‌نام از ابتدا', 'registerrestart'))
     buttons.append(("❌ انصراف", "cancel"))
     ctx.respond(text, keyboard(buttons, columns=2 if step<len(fields) and fields[step].kind=='date' else 1))
+    if contact_step and not row.data.get('contact_keyboard'):
+        from database import enqueue
+        enqueue(ctx.session, ctx.user.chat_id, 'شماره را دستی بنویسید یا دکمهٔ اشتراک شمارهٔ خود را بزنید.',
+                {'keyboard':[[{'text':'📱 اشتراک شمارهٔ من', 'request_contact':True}]]}, actor_id=ctx.user.id)
+        row.data = {**row.data, 'contact_keyboard':True}
 
 
 def handle(ctx, text, callback):

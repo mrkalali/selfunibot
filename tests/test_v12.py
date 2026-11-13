@@ -199,19 +199,20 @@ def test_user_cancel_has_one_menu_no_duplicate_notice_and_replay_safe(env):
 
 
 def test_personalized_welcome_safe_fallback_and_registration_unchanged(env):
-    ui=UI(env);ui.send('/start');assert 'خوش آمدید، نام' in ui.text()
+    ui=UI(env);ui.send('/start');assert 'خوش آمدید، علی' in ui.text()
     with env.db.transaction() as s:
         user=actor(s,env)
         # Transient name for rendering only; never persist changes to registration.
         from types import SimpleNamespace
-        copy=SimpleNamespace(**{k:v for k,v in user.__dict__.items() if not k.startswith('_')})
+        copy=SimpleNamespace(registration_status=user.registration_status,
+                             **{k:v for k,v in user.__dict__.items() if not k.startswith('_')})
         copy.first_name='[نام](https://evil.test)'
         home(Context(s,env.cfg,copy))
         assert '[نام]' not in s.get(Navigation,user.id).view['text']
         copy.first_name='\n'
         home(Context(s,env.cfg,copy))
         assert 'خوش آمدید،' not in s.get(Navigation,user.id).view['text']
-        assert user.first_name=='نام'
+        assert user.first_name=='علی'
 
 
 def test_v4_upgrade_preserves_receipt_and_financial_history(env):
@@ -221,7 +222,7 @@ def test_v4_upgrade_preserves_receipt_and_financial_history(env):
         conn.exec_driver_sql("UPDATE settings SET value='4' WHERE key='schema_version'")
     env.db.initialize();env.db.initialize()
     with env.db.transaction() as s:
-        assert s.get(Setting,'schema_version').value==6
+        assert s.get(Setting,'schema_version').value==7
         assert s.get(Payment,pid).receipt_file_id=='bale-file' and s.get(Receipt,pid).analysis is None
         assert not s.execute(text('PRAGMA foreign_key_check')).all()
     assert len(list((Path(env.db.engine.url.database).parent/'backups').glob('*.db')))==1

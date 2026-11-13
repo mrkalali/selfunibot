@@ -30,7 +30,7 @@ def test_registered_profile_locked_at_service_and_database(env):
         with env.db.transaction() as s:
             s.execute(text('UPDATE users SET first_name=:name WHERE id=:id'),{'name':'تغییر غیرمجاز','id':env.ids['student']})
     with env.db.transaction() as s:
-        assert actor(s,env).first_name=='نام'
+        assert actor(s,env).first_name=='علی'
 
 
 def test_authorized_field_edit_logged_and_cannot_escape_guard(env):
@@ -231,7 +231,7 @@ def test_migration_preserves_records_and_backup_and_rerun(tmp_path):
     db=Database(Config(database_url=f'sqlite:///{path}'))
     db.initialize();db.initialize()
     with db.transaction() as s:
-        assert s.get(Setting,'schema_version').value==6
+        assert s.get(Setting,'schema_version').value==7
         assert s.get(User,1).registered and s.get(User,1).group_id
         assert s.get(Reservation,1).amount==777 and s.get(Reservation,1).food_name=='غذای قدیمی'
         assert s.get(Payment,1).receipt_file_id=='old-image' and s.get(Payment,1).card_snapshot['holder']=='صاحب قدیمی'
