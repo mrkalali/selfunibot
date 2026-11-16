@@ -606,7 +606,8 @@ def handle(ctx, action, text):
         offset = number(parts[1])
         from models import ReservationArchive
         rows = ctx.session.scalars(
-            select(Reservation).where(~select(ReservationArchive.reservation_id).where(
+            select(Reservation).where(Reservation.status != ReservationStatus.EXPIRED,
+                ~select(ReservationArchive.reservation_id).where(
                 ReservationArchive.reservation_id == Reservation.id).exists())
             .order_by(Reservation.id.desc()).offset(offset).limit(11)
         ).all()
@@ -614,7 +615,7 @@ def handle(ctx, action, text):
             (f"رزرو {r.id} — {label(r.status)}", f"ar:{r.id}") for r in rows[:10]
         ]
         ctx.respond(
-            "رزروها؛ انتخاب برای جزئیات، لغو یا تأیید تحویل",
+            "رزروها؛ انتخاب برای جزئیات، لغو یا تأیید تحویل" if rows else "رزروی برای نمایش وجود ندارد.",
             keyboard(buttons + page_buttons(rows, "reservations", offset), "admin"),
         )
     elif parts[0] == "ar":
@@ -623,6 +624,8 @@ def handle(ctx, action, text):
         row = ctx.session.get(Reservation, number(parts[1], 1))
         if not row:
             raise DomainError("رزرو پیدا نشد.")
+        if row.status == ReservationStatus.EXPIRED:
+            raise DomainError('این رزرو منقضی شده است؛ فهرست رزروها را تازه کنید.')
         user = ctx.session.get(User, row.user_id)
         ctx.respond(
             f"{user.first_name} {user.last_name}\n" + reservation_text(ctx, row),
@@ -635,6 +638,13 @@ def handle(ctx, action, text):
             ),
         )
     elif parts[0] in {"ac", "av"}:
+        require(ctx.session, ctx.config, ctx.user,
+                Permission.RESERVATIONS if parts[0] == 'ac' else Permission.VERIFY_COLLECTION)
+        row = ctx.session.get(Reservation, number(parts[1], 1))
+        if not row:
+            raise DomainError('رزرو پیدا نشد.')
+        if row.status == ReservationStatus.EXPIRED:
+            raise DomainError('این رزرو منقضی شده است؛ فهرست رزروها را تازه کنید.')
         start(
             ctx,
             "admin_cancel" if parts[0] == "ac" else "staff_collect",

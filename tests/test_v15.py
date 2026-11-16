@@ -522,3 +522,104 @@ def test_v151_bulk_reset_reports_failed_rows_and_rolls_them_back(env, monkeypatc
         assert actor(s, env, 'other').registration_status == 'UNREGISTERED'
         assert s.get(Setting, users.RESET_KEY).value['failed'] == [uid]
         check_integrity(s)
+
+
+@pytest.mark.parametrize('sender', [101, 104, 106])
+def test_v152_delivery_filters_before_pagination_and_preserves_history(env, sender):
+    from models import Receipt, ReservationArchive
+    from test_v10 import free_reservation
+    grant_manager(env)
+    with env.db.transaction() as s:
+        review, payment = submitted(s, env)
+        confirmed = reservations.reserve(s, env.cfg, actor(s, env, 'other'), env.menu_id)
+        confirmed.status, confirmed.hold_expires_at = RS.CONFIRMED, None
+        expected = [review.id, confirmed.id]
+        # Recent expired records must not consume either page's slots.
+        for rid in range(3, 34):
+            status = RS.CANCELLED if rid % 3 == 0 else RS.EXPIRED
+            free_reservation(s, env, rid, status)
+            if status != RS.EXPIRED:
+                expected.append(rid)
+        archived = free_reservation(s, env, 34)
+        s.add(ReservationArchive(reservation_id=archived.id, archived_by=env.ids['super']))
+        s.flush()
+        expected.sort(reverse=True)
+        before = {model.__tablename__:s.execute(select(model.__table__).order_by(list(model.__table__.primary_key)[0])).all()
+                  for model in (Reservation, Payment, Receipt, ReservationArchive, MealMenu)}
+    ui = start_admin(env, sender); ui.send(action='reservations:0')
+    def visible():
+        return [int(v.split(':')[1]) for v in ui.view().view['actions'].values() if v.startswith('ar:')]
+    assert visible() == expected[:10]
+    assert {'reservations:10', 'back', 'home'} <= set(ui.view().view['actions'].values())
+    ui.send(action='reservations:10'); assert visible() == expected[10:]
+    assert f'ar:{review.id}' in ui.view().view['actions'].values()
+    assert f'ar:{confirmed.id}' in ui.view().view['actions'].values()
+    assert 'reservations:20' not in ui.view().view['actions'].values()
+    ui.send(action='reservations:0'); assert visible() == expected[:10]
+    ui.send(action='back'); assert visible() == expected[10:]
+    ui.send(action='back'); assert visible() == expected[:10]
+    ui.send(action='back'); assert 'مدیریت سلف' in ui.text()
+    ui.send(action='home'); assert 'خوش آمدید' in ui.text()
+    with env.db.transaction() as s:
+        for model in (Reservation, Payment, Receipt, ReservationArchive, MealMenu):
+            assert s.execute(select(model.__table__).order_by(list(model.__table__.primary_key)[0])).all() == before[model.__tablename__]
+        check_integrity(s)
+
+
+@pytest.mark.parametrize('sender', [101, 104, 106])
+def test_v152_delivery_revisit_refreshes_and_empty_page_keeps_navigation(env, sender):
+    grant_manager(env)
+    with env.db.transaction() as s:
+        review, payment = submitted(s, env); rid, pid = review.id, payment.id
+    ui = start_admin(env, sender); ui.send(action='reservations:0'); ui.send(action=f'ar:{rid}')
+    with env.db.transaction() as s:
+        s.get(Reservation, rid).hold_expires_at = utcnow() - timedelta(seconds=1)
+        reservations.expire_holds(s)  # Existing expiration rule, unchanged by this fix.
+    ui.send(action='back')
+    assert ui.text() == 'رزروی برای نمایش وجود ندارد.'
+    assert not any(v.startswith('ar:') for v in ui.view().view['actions'].values())
+    assert {'back', 'home'} <= set(ui.view().view['actions'].values())
+    ui.send(action='back'); ui.send(action='reservations:0')
+    assert ui.text() == 'رزروی برای نمایش وجود ندارد.'
+    with env.db.transaction() as s:
+        assert s.get(Reservation, rid).status == RS.EXPIRED
+        assert s.get(Payment, pid).status == 'SUBMITTED'
+        check_integrity(s)
+
+
+@pytest.mark.parametrize('sender', [101, 104, 106])
+@pytest.mark.parametrize('stage', ['list', 'cancel', 'collect', 'confirm_cancel', 'confirm_collect'])
+def test_v152_expired_reservation_rejects_previously_issued_buttons(env, sender, stage):
+    from models import Conversation
+    grant_manager(env)
+    with env.db.transaction() as s:
+        row, payment = submitted(s, env); rid = row.id
+    ui = start_admin(env, sender); ui.send(action='reservations:0')
+    if stage != 'list':
+        ui.send(action=f'ar:{rid}')
+    if stage.startswith('confirm_'):
+        ui.send(action=f'{"ac" if stage == "confirm_cancel" else "av"}:{rid}')
+    with env.db.transaction() as s:
+        s.get(Reservation, rid).hold_expires_at = utcnow() - timedelta(seconds=1)
+        reservations.expire_holds(s)
+        before = s.execute(select(Payment.__table__)).all()
+    with pytest.raises(DomainError):
+        if stage.startswith('confirm_'):
+            ui.confirm()
+        else:
+            prefix = {'list':'ar', 'cancel':'ac', 'collect':'av'}[stage]
+            ui.send(action=f'{prefix}:{rid}')
+    with env.db.transaction() as s:
+        assert s.get(Reservation, rid).status == RS.EXPIRED
+        assert s.execute(select(Payment.__table__)).all() == before
+        if not stage.startswith('confirm_'):
+            assert not s.get(Conversation, s.scalar(select(User.id).where(User.bale_id == sender)))
+        check_integrity(s)
+
+
+def test_v152_delivery_permissions_unchanged(env):
+    with env.db.transaction() as s:
+        for name in ('student', 'finance', 'chef'):
+            for action in ('reservations:0', 'ar:999', 'ac:999', 'av:999'):
+                with pytest.raises(DomainError, match='اجازه دسترسی'):
+                    dispatch(Context(s, env.cfg, actor(s, env, name)), action=action)
